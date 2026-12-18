@@ -4,7 +4,7 @@
 
 import { FILLER_PATTERNS, DATED_PHRASE_PATTERNS, countWords } from "./drills.js";
 
-export const DSP_VERSION = "1.0.0";
+export const DSP_VERSION = "2.0.0";
 export const TARGET_SR = 16000;
 
 export function resampleTo16k(samples, sampleRate) {
@@ -21,6 +21,35 @@ export function resampleTo16k(samples, sampleRate) {
     const a = samples[idx] || 0;
     const b = samples[Math.min(idx + 1, samples.length - 1)] || 0;
     out[i] = a + (b - a) * frac;
+  }
+  return out;
+}
+
+// 2nd-order Butterworth high-pass filter at 90 Hz (16 kHz sample rate).
+// Strips 30–85 Hz car engine, road, and HVAC rumble while preserving male F0 (95–180 Hz).
+export function highPass90Hz(samples, sr = TARGET_SR) {
+  const n = samples.length;
+  const out = new Float32Array(n);
+  if (n === 0) return out;
+  const fc = 90;
+  const omega = (2 * Math.PI * fc) / sr;
+  const cosw = Math.cos(omega);
+  const sinw = Math.sin(omega);
+  const alpha = sinw / (2 * Math.SQRT1_2); // Q = 0.7071 (Butterworth)
+  const a0 = 1 + alpha;
+  const b0 = ((1 + cosw) / 2) / a0;
+  const b1 = (-(1 + cosw)) / a0;
+  const b2 = ((1 + cosw) / 2) / a0;
+  const a1 = (-2 * cosw) / a0;
+  const a2 = (1 - alpha) / a0;
+
+  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  for (let i = 0; i < n; i++) {
+    const x0 = samples[i];
+    const y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+    out[i] = y0;
+    x2 = x1; x1 = x0;
+    y2 = y1; y1 = y0;
   }
   return out;
 }
@@ -125,21 +154,32 @@ function linearSlope(xs, ys) {
 
 export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
   const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
-  const samples = resampleTo16k(rawSamples, sampleRate);
+  const raw16k = resampleTo16k(rawSamples, sampleRate);
   const sr = TARGET_SR;
-  const durationSec = samples.length / sr;
+  const durationSec = raw16k.length / sr;
 
-  // Clipping check across raw signal
+  // Clipping & 50/60 Hz hum check on raw signal before high-pass filtering
   let clippedCount = 0;
   let totalEnergy = 0;
-  for (let i = 0; i < samples.length; i++) {
-    const a = Math.abs(samples[i]);
+  for (let i = 0; i < raw16k.length; i++) {
+    const a = Math.abs(raw16k[i]);
     if (a >= 0.99) clippedCount++;
     totalEnergy += a * a;
   }
-  const clipRatio = samples.length ? clippedCount / samples.length : 0;
-  const overallRms = Math.sqrt(totalEnergy / Math.max(1, samples.length));
+  const clipRatio = raw16k.length ? clippedCount / raw16k.length : 0;
+  const overallRms = Math.sqrt(totalEnergy / Math.max(1, raw16k.length));
   const overallDb = overallRms > 1e-9 ? 20 * Math.log10(overallRms) : -96;
+
+  // Hum check (50 Hz / 60 Hz dominance over first up to 4s)
+  const humSlice = raw16k.subarray(0, Math.min(raw16k.length, sr * 4));
+  const hum50 = goertzelPower(humSlice, sr, 50);
+  const hum60 = goertzelPower(humSlice, sr, 60);
+  const meanSq = totalEnergy / Math.max(1, raw16k.length);
+  const humRatio = meanSq > 1e-9 ? (hum50 + hum60) / meanSq : 0;
+  const humDominant = humRatio > 0.45 && overallDb > -50;
+
+  // 90 Hz Butterworth high-pass filter strips car engine/road/HVAC rumble while preserving voice F0
+  const samples = highPass90Hz(raw16k, sr);
 
   // 20ms frame (320 samples), 10ms hop (160 samples)
   const frameLen = 320;
@@ -159,14 +199,6 @@ export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
     frameDb[f] = rms > 1e-5 ? 20 * Math.log10(rms) : -96;
   }
 
-  // Hum check (50 Hz / 60 Hz dominance over first up to 4s)
-  const humSlice = samples.subarray(0, Math.min(samples.length, sr * 4));
-  const hum50 = goertzelPower(humSlice, sr, 50);
-  const hum60 = goertzelPower(humSlice, sr, 60);
-  const meanSq = totalEnergy / Math.max(1, samples.length);
-  const humRatio = meanSq > 1e-9 ? (hum50 + hum60) / meanSq : 0;
-  const humDominant = humRatio > 0.45 && overallDb > -50;
-
   // Noise floor & baseline dBFS
   const sortedDb = Array.from(frameDb).sort((a, b) => a - b);
   const noiseFloorDb = percentile(sortedDb, 0.1);
@@ -174,7 +206,7 @@ export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
 
   // Initial voiced candidates (skip first 300ms if take > 2s)
   const skipFrames = durationSec > 2.0 ? 30 : 0;
-  const prelimThresh = Math.max(noiseFloorDb + 9, -55);
+  const prelimThresh = Math.max(noiseFloorDb + 6, -55);
   const prelimVoiced = [];
   for (let f = skipFrames; f < numFrames; f++) {
     if (frameDb[f] >= prelimThresh) prelimVoiced.push(frameDb[f]);
@@ -183,8 +215,8 @@ export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
   const snrDb = baselineDb - noiseFloorDb;
 
   // Adaptive speech threshold with 30ms hysteresis (3 frames)
-  const speechThreshDb = Math.max(noiseFloorDb + 9, baselineDb - 25, -55);
-  const releaseThreshDb = speechThreshDb - 3;
+  const speechThreshDb = Math.max(noiseFloorDb + 6, baselineDb - 25, -55);
+  const releaseThreshDb = speechThreshDb - 2.5;
   const voiced = new Uint8Array(numFrames);
   let active = false;
   let silentStreak = 0;
@@ -261,7 +293,8 @@ export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
     tooQuiet: baselineDb < -52,
     clipping: clipRatio >= 0.01,
     humDominant,
-    noisy: (snrDb < 10 && voicedSec >= 1.0 && noiseFloorDb > -48) || (voicedFramesCount >= 30 && pitchVoicingRatio < 0.18),
+    noisy: (snrDb < 6 && noiseFloorDb > -44) || (voicedFramesCount >= 30 && pitchVoicingRatio < 0.18),
+    tooNoisy: (snrDb < 6 && noiseFloorDb > -44) || (voicedFramesCount >= 30 && pitchVoicingRatio < 0.18),
     shortAdvisory: durationSec >= 1.0 && durationSec < 10.0
   };
 
@@ -270,10 +303,11 @@ export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
   else if (qualityFlags.humDominant) guardReason = "Background hum detected without clear speech.";
   else if (qualityFlags.tooQuiet) guardReason = "Low mic input — move closer or check your input device.";
   else if (qualityFlags.clipping) guardReason = "Input is distorting (clipping) — lower input gain or move back.";
+  else if (qualityFlags.noisy) guardReason = "Too much background noise to score.";
   else if (qualityFlags.noSpeech) guardReason = "No speech detected in this recording.";
-  else if (qualityFlags.noisy) guardReason = "Background noise is too high for reliable acoustic scoring.";
 
   const reliable = !guardReason;
+  const noisyWarning = reliable && snrDb >= 6 && snrDb < 12 && noiseFloorDb > -48 && voicedSec >= 1.5 && pitchedFrames >= 10;
 
   // Pauses (>= 250ms inside [firstVoiced, lastVoiced])
   const pauses = [];
@@ -492,6 +526,7 @@ export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
   return {
     dspVersion: DSP_VERSION,
     reliable,
+    noisyWarning,
     guardReason,
     qualityFlags,
     durationSec: Number(durationSec.toFixed(2)),
