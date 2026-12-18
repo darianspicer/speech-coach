@@ -762,3 +762,48 @@ audio {
     transition: none;
   }
 }
+
+/* PM-18: passage anchor keeps a comfortable top margin when scrolled into view */
+#warmup-paragraph, .surface-card { scroll-margin-top: 12px; }
+#panel-warmup .surface-card, #panel-drill .surface-card { scroll-margin-top: 12px; }
+
+.pacer-unit { align-self: center; padding: 0 2px; }
+
+/* 3-2-1 Ready beat: inline BELOW the passage text, never over it */
+.ready-beat {
+  display: flex;
+  align-items: center;
+  gap: var(--sc-space-3);
+  margin-top: var(--sc-space-3);
+  padding: var(--sc-space-2) var(--sc-space-3);
+  border-radius: var(--sc-radius);
+  background: var(--sc-accent-soft);
+  color: var(--sc-text-primary);
+}
+.ready-num {
+  font-family: var(--sc-font-num);
+  font-size: var(--sc-type-5);
+  line-height: var(--sc-lh-5);
+  font-weight: 600;
+  min-width: 28px;
+  text-align: center;
+  color: var(--sc-accent);
+}
+.ready-label { font-size: var(--sc-type-2); line-height: var(--sc-lh-2); color: var(--sc-text-secondary); }
+
+/* Subtle live mic-level bar */
+.level-meter {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--sc-meter-gap);
+  overflow: hidden;
+  margin-bottom: var(--sc-space-2);
+}
+.level-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--sc-text-muted);
+  transition: width 90ms linear;
+}
+.level-fill.level-live { background: var(--sc-meter-target); }

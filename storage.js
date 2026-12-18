@@ -7,7 +7,7 @@ const MAX_AUDIO_SESSIONS = 30;
 const PREF_KEY = "speech-coach-prefs-v1";
 
 export const DEFAULT_PREFS = {
-  pacerWpm: 145,
+  pacerWpm: 155,
   lastMode: "warmup",
   transcriptOptIn: false
 };
@@ -18,7 +18,12 @@ export function loadPrefs() {
     if (!raw) return { ...DEFAULT_PREFS };
     const parsed = JSON.parse(raw);
     return {
-      pacerWpm: [135, 145, 155].includes(parsed.pacerWpm) ? parsed.pacerWpm : 145,
+      // v1 shipped 135/145 (default 145). Migrate legacy choices onto 140/155/170 (default 155).
+      pacerWpm: [140, 155, 170].includes(parsed.pacerWpm)
+        ? parsed.pacerWpm
+        : parsed.pacerWpm === 135
+          ? 140
+          : 155,
       lastMode: ["warmup", "drill", "scorecard"].includes(parsed.lastMode) ? parsed.lastMode : "warmup",
       transcriptOptIn: Boolean(parsed.transcriptOptIn)
     };

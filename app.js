@@ -15,12 +15,15 @@ const state = {
   mode: "warmup",
   weekday: "mon",
   isWeekend: false,
-  pacerWpm: 145,
+  pacerWpm: 155,
   visualPacerOn: true,
   transcriptOptIn: false,
   micExplainerAck: false,
   timerOnlyMode: false,
   recording: false,
+  countingDown: false,
+  countdownTimer: null,
+  micGrantedOnce: false,
   recordingSlot: null, // warmup | take1 | take2
   sessionId: "sess-" + Date.now(),
   customPrompts: {},
@@ -89,6 +92,26 @@ function trackUrl(blob) {
   return u;
 }
 
+// Banners live BELOW the active passage/prompt so they never push or cover the reading text.
+function placeStatusSlots() {
+  const slot = $("banner-slot");
+  const undo = $("undo-slot");
+  if (!slot || !undo) return;
+  let anchor = null;
+  if (state.mode === "warmup") anchor = $("warmup-paragraph") && $("warmup-paragraph").closest("article");
+  else if (state.mode === "drill") anchor = $("drill-prompt-display") && $("drill-prompt-display").closest("article");
+  if (anchor && anchor.parentNode) {
+    anchor.after(slot);
+    slot.after(undo);
+  } else {
+    const panel = $("panel-scorecard");
+    if (panel) {
+      panel.prepend(undo);
+      panel.prepend(slot);
+    }
+  }
+}
+
 function clearBanner() {
   const slot = $("banner-slot");
   slot.innerHTML = "";
@@ -96,6 +119,7 @@ function clearBanner() {
 }
 
 function showBanner(kind, text, actions = []) {
+  placeStatusSlots();
   const slot = $("banner-slot");
   slot.className = "banner banner-" + kind;
   slot.innerHTML = "";
@@ -119,6 +143,7 @@ function showBanner(kind, text, actions = []) {
 
 function showUndo(message, onUndo) {
   clearTimeout(state.undoTimer);
+  placeStatusSlots();
   const slot = $("undo-slot");
   slot.className = "undo-toast";
   slot.innerHTML = "";
@@ -153,7 +178,7 @@ function updatePrivacyCaption() {
 
 function setMode(mode) {
   if (!["warmup", "drill", "scorecard"].includes(mode)) return;
-  if (state.recording) return;
+  if (state.recording || state.countingDown) return;
   state.mode = mode;
   savePrefs({ lastMode: mode });
 
@@ -164,6 +189,8 @@ function setMode(mode) {
     if (tab) tab.setAttribute("aria-selected", active ? "true" : "false");
     if (panel) panel.classList.toggle("hidden", !active);
   }
+
+  placeStatusSlots();
 
   if (mode === "scorecard") {
     renderScorecard();
@@ -191,19 +218,44 @@ function renderDrillContent() {
   $("drill-prompt-input").value = promptText;
 }
 
-function updateVisualPacer(elapsedSec) {
+// Pacer timeline: base beat per word from WPM, plus crisp punctuation holds
+// (comma/semicolon/colon +35% of a beat, sentence end +70%). Total duration is
+// normalized so the passage still averages exactly the selected WPM.
+let pacerTimelineCache = { key: "", ends: [], total: 0 };
+function getPacerTimeline() {
   const drill = DRILLS[state.weekday] || DRILLS.mon;
+  const key = state.weekday + "|" + state.pacerWpm;
+  if (pacerTimelineCache.key === key) return pacerTimelineCache;
   const words = drill.paragraph.split(/\s+/);
-  const totalSec = (words.length / state.pacerWpm) * 60;
-  const frac = state.visualPacerOn && totalSec > 0 ? Math.min(1, elapsedSec / totalSec) : 0;
+  const weights = words.map((w) => {
+    if (/[.!?]["')\]]?$/.test(w)) return 1.7;
+    if (/[,;:]["')\]]?$/.test(w)) return 1.35;
+    return 1;
+  });
+  const sum = weights.reduce((a, b) => a + b, 0) || 1;
+  const total = (words.length / state.pacerWpm) * 60;
+  const ends = [];
+  let acc = 0;
+  for (const w of weights) {
+    acc += (w / sum) * total;
+    ends.push(acc);
+  }
+  pacerTimelineCache = { key, ends, total };
+  return pacerTimelineCache;
+}
+
+function updateVisualPacer(elapsedSec) {
+  const { ends, total } = getPacerTimeline();
+  const frac = state.visualPacerOn && total > 0 ? Math.min(1, elapsedSec / total) : 0;
   $("cadence-fill").style.width = (frac * 100).toFixed(1) + "%";
 
   const spans = $("warmup-paragraph").querySelectorAll(".reading-word");
-  if (!state.visualPacerOn || !state.recording) {
+  if (!state.visualPacerOn || !state.recording || state.countingDown) {
     spans.forEach((el) => el.classList.remove("active-chunk"));
     return;
   }
-  const idx = Math.min(words.length - 1, Math.floor((elapsedSec / 60) * state.pacerWpm));
+  let idx = ends.findIndex((t) => elapsedSec < t);
+  if (idx === -1) idx = Math.max(0, ends.length - 1);
   const chunkStart = Math.floor(idx / 3) * 3;
   spans.forEach((el, i) => {
     el.classList.toggle("active-chunk", i >= chunkStart && i < chunkStart + 3);
@@ -245,6 +297,15 @@ function drawMeter(canvas) {
   }
 }
 
+// Subtle live mic-level bar: maps -60..-5 dBFS to 0..100% width.
+function updateLevelMeter(id, db) {
+  const el = $(id);
+  if (!el) return;
+  const pct = db == null ? 0 : Math.max(0, Math.min(100, ((db + 60) / 55) * 100));
+  el.style.width = pct.toFixed(1) + "%";
+  el.classList.toggle("level-live", db != null && db > -50);
+}
+
 function handleLiveFrame({ db, f0, elapsedSec }) {
   state.liveLevels.push(db);
   if (f0 > 0) state.livePitches.push(f0);
@@ -259,6 +320,7 @@ function handleLiveFrame({ db, f0, elapsedSec }) {
 
   const isWarmup = state.recordingSlot === "warmup";
   drawMeter(isWarmup ? $("warmup-meter") : $("drill-meter"));
+  updateLevelMeter(isWarmup ? "warmup-level-fill" : "drill-level-fill", db);
 
   const pauseEl = isWarmup ? $("warmup-live-pauses") : $("drill-live-pauses");
   if (pauseEl) pauseEl.textContent = "Pauses: " + state.livePauseCount;
@@ -275,6 +337,10 @@ function handleLiveFrame({ db, f0, elapsedSec }) {
 
 async function handleRecordingInterrupted() {
   if (!state.recording) return;
+  if (state.countingDown) {
+    await cancelCountdown();
+    return;
+  }
   await finishRecording({ interruptedNotice: true });
 }
 
@@ -283,6 +349,7 @@ function startTimerLoop(slot) {
   state.recStartMs = performance.now();
   state.timerInterval = setInterval(() => {
     const elapsedSec = (performance.now() - state.recStartMs) / 1000;
+    if (state.countingDown) return;
     if (slot === "warmup") {
       const rem = Math.max(0, 120 - elapsedSec);
       $("warmup-timer").textContent = formatTime(rem);
@@ -299,7 +366,9 @@ function updateCtaButtons() {
   const wBtn = $("btn-warmup-cta");
   const dBtn = $("btn-drill-cta");
 
-  if (state.recording && state.recordingSlot === "warmup") {
+  if (state.countingDown && state.recordingSlot === "warmup") {
+    wBtn.textContent = "Start now";
+  } else if (state.recording && state.recordingSlot === "warmup") {
     wBtn.innerHTML = '<span class="stop-square" aria-hidden="true"></span> Stop';
   } else {
     wBtn.textContent = state.timerOnlyMode ? "Start warm-up (timer only)" : "Start warm-up";
@@ -316,8 +385,96 @@ function updateCtaButtons() {
   }
 }
 
+// Bring the reading passage fully into view with a comfortable top margin.
+function revealPassage(slot) {
+  const el =
+    slot === "warmup"
+      ? $("warmup-paragraph") && $("warmup-paragraph").closest("article")
+      : $("drill-prompt-display") && $("drill-prompt-display").closest("article");
+  if (!el) return;
+  try {
+    el.scrollIntoView({ block: "start", behavior: "auto" });
+  } catch {
+    el.scrollIntoView(true);
+  }
+}
+
+function hideCountdown() {
+  clearTimeout(state.countdownTimer);
+  state.countdownTimer = null;
+  state.countingDown = false;
+  const cd = $("warmup-countdown");
+  if (cd) cd.classList.add("hidden");
+}
+
+// 3-2-1 Ready beat (~2.1s). Mic is already live; the pacer + timer start only after "1".
+function runReadyCountdown(slot, onDone) {
+  const cd = $("warmup-countdown");
+  const num = $("warmup-countdown-num");
+  state.countingDown = true;
+  const steps = ["3", "2", "1"];
+  const stepMs = state.micGrantedOnce ? 600 : 700; // snappier on later takes
+  let i = 0;
+  if (slot === "warmup" && cd) {
+    cd.classList.remove("hidden");
+    if (num) num.textContent = steps[0];
+  }
+  $("warmup-status").textContent = slot === "warmup" ? "Get ready · 3" : $("warmup-status").textContent;
+  if (slot !== "warmup") $("drill-status").textContent = "Get ready · 3";
+  updateCtaButtons();
+  announce("Get ready. Three, two, one.");
+  const tick = () => {
+    if (!state.countingDown) return;
+    i++;
+    if (i < steps.length) {
+      if (num) num.textContent = steps[i];
+      const st = slot === "warmup" ? $("warmup-status") : $("drill-status");
+      if (st) st.textContent = "Get ready · " + steps[i];
+      state.countdownTimer = setTimeout(tick, stepMs);
+    } else {
+      hideCountdown();
+      onDone();
+    }
+  };
+  state.countdownTimer = setTimeout(tick, stepMs);
+}
+
+async function cancelCountdown() {
+  const slot = state.recordingSlot;
+  hideCountdown();
+  clearInterval(state.timerInterval);
+  state.recording = false;
+  state.recordingSlot = null;
+  if (!state.timerOnlyMode) {
+    try {
+      await recorder.stop();
+    } catch {
+      // ignore
+    }
+  }
+  updateLevelMeter(slot === "warmup" ? "warmup-level-fill" : "drill-level-fill", null);
+  const st = slot === "warmup" ? $("warmup-status") : $("drill-status");
+  if (st) st.textContent = slot === "warmup" ? "Ready · 2 min read-aloud" : "Ready · Take 1";
+  $("warmup-timer").textContent = "2:00";
+  updateVisualPacer(0);
+  updateCtaButtons();
+  announce("Cancelled");
+}
+
+function markRecordingStarted(slot) {
+  state.recording = true;
+  state.recordingSlot = slot;
+  updateCtaButtons();
+  startTimerLoop(slot);
+  if (slot === "warmup") updateVisualPacer(0);
+  announce("Recording started");
+}
+
 async function beginRecording(slot) {
   clearBanner();
+  // iOS Safari: create/resume the AudioContext synchronously inside the tap,
+  // before any await (permission prompt) can consume the user gesture.
+  if (!state.timerOnlyMode) recorder.unlockFromGesture();
 
   // First-time pre-permission explainer (Iris §6)
   if (!state.micExplainerAck && !state.timerOnlyMode) {
@@ -379,21 +536,29 @@ async function beginRecording(slot) {
   state.liveVoicedFrames = 0;
 
   if (state.timerOnlyMode) {
-    state.recording = true;
     state.recordingSlot = slot;
-    updateCtaButtons();
-    startTimerLoop(slot);
-    announce("Timer started");
+    revealPassage(slot);
+    if (slot === "warmup") {
+      state.recording = true;
+      runReadyCountdown(slot, () => markRecordingStarted(slot));
+    } else {
+      markRecordingStarted(slot);
+    }
     return;
   }
 
   try {
     await recorder.start({ enableTranscript: state.transcriptOptIn });
+    state.micGrantedOnce = true;
     state.recording = true;
     state.recordingSlot = slot;
-    updateCtaButtons();
-    startTimerLoop(slot);
-    announce("Recording started");
+    // Mic is granted and live: settle the layout BEFORE the pacer's first beat.
+    revealPassage(slot);
+    if (slot === "warmup") {
+      runReadyCountdown(slot, () => markRecordingStarted(slot));
+    } else {
+      markRecordingStarted(slot);
+    }
   } catch (err) {
     handleMicError(err);
   }
@@ -452,6 +617,13 @@ function activateTimerOnly() {
 }
 
 async function finishRecording({ interruptedNotice = false } = {}) {
+  if (state.countingDown) {
+    // Tapping during the 3-2-1 beat skips straight to the start (skippable countdown).
+    const cdSlot = state.recordingSlot;
+    hideCountdown();
+    markRecordingStarted(cdSlot);
+    return;
+  }
   const slot = state.recordingSlot;
   clearInterval(state.timerInterval);
   state.recording = false;
@@ -473,6 +645,7 @@ async function finishRecording({ interruptedNotice = false } = {}) {
   if (statusEl) statusEl.textContent = "Measuring your take…";
 
   const capture = await recorder.stop();
+  updateLevelMeter(slot === "warmup" ? "warmup-level-fill" : "drill-level-fill", null);
   updateCtaButtons();
   announce("Recording stopped");
   if (!capture) return;
@@ -1097,7 +1270,7 @@ function bindEvents() {
 
   // Primary CTAs
   $("btn-warmup-cta").addEventListener("click", () => {
-    if (state.recording) finishRecording();
+    if (state.countingDown || state.recording) finishRecording();
     else beginRecording("warmup");
   });
 
@@ -1277,6 +1450,7 @@ window.__speechCoachTestHook = {
 async function init() {
   const prefs = loadPrefs();
   state.pacerWpm = prefs.pacerWpm;
+  placeStatusSlots();
   state.transcriptOptIn = false; // Always start OFF by default unless user toggles
 
   const today = getTodayWeekday();

@@ -256,7 +256,9 @@ export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
   const qualityFlags = {
     tooShort: durationSec < 1.0,
     noSpeech: voicedSec < 1.0 || pitchedFrames < 10,
-    tooQuiet: baselineDb < -45,
+    // -52 dBFS keeps genuine arm's-length iPhone speech (~-38..-42 dBFS) reliable;
+    // whisper/dead-mic fixtures sit at <= -61 dBFS and still trip this guard.
+    tooQuiet: baselineDb < -52,
     clipping: clipRatio >= 0.01,
     humDominant,
     noisy: (snrDb < 10 && voicedSec >= 1.0 && noiseFloorDb > -48) || (voicedFramesCount >= 30 && pitchVoicingRatio < 0.18),

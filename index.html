@@ -38,19 +38,16 @@
     <div id="sr-live" class="sr-only" aria-live="polite"></div>
     <p id="weekend-note" class="weekend-note hidden">Weekend · Friday set</p>
 
-    <!-- In-flow banners & Undo toast -->
-    <div id="banner-slot" class="hidden"></div>
-    <div id="undo-slot" class="hidden"></div>
-
     <!-- MODE 1: WARM-UP (2 min) -->
     <section id="panel-warmup" role="tabpanel" aria-labelledby="tab-warmup">
       <div class="control-bar">
         <span id="warmup-timer" class="timer-readout">2:00</span>
         <div class="pacer-controls">
           <div class="segmented-group" role="group" aria-label="Target pace WPM">
-            <button class="seg-btn" type="button" data-wpm="135" aria-pressed="false">135</button>
-            <button class="seg-btn" type="button" data-wpm="145" aria-pressed="true">145</button>
-            <button class="seg-btn" type="button" data-wpm="155" aria-pressed="false">155</button>
+            <button class="seg-btn" type="button" data-wpm="140" aria-pressed="false">140</button>
+            <button class="seg-btn" type="button" data-wpm="155" aria-pressed="true">155</button>
+            <button class="seg-btn" type="button" data-wpm="170" aria-pressed="false">170</button>
+            <span class="pacer-unit caption" aria-hidden="true">WPM</span>
           </div>
           <button id="btn-visual-pacer" class="btn-secondary" type="button" aria-pressed="true">Pacer: on</button>
         </div>
@@ -65,9 +62,18 @@
         <div class="cadence-track" aria-hidden="true">
           <div id="cadence-fill" class="cadence-fill"></div>
         </div>
+        <div id="warmup-countdown" class="ready-beat hidden" role="status" aria-live="polite">
+          <span id="warmup-countdown-num" class="ready-num">3</span>
+          <span class="ready-label">Ready · starts on 1 · tap Start now to skip</span>
+        </div>
       </article>
 
+      <!-- In-flow banners & Undo toast: always BELOW the reading passage, never above it -->
+      <div id="banner-slot" class="hidden"></div>
+      <div id="undo-slot" class="hidden"></div>
+
       <div class="meter-well" aria-label="Acoustic meter">
+        <div class="level-meter" aria-hidden="true"><div id="warmup-level-fill" class="level-fill"></div></div>
         <canvas id="warmup-meter" class="meter-canvas" width="700" height="72"></canvas>
         <div class="meter-readouts">
           <span id="warmup-status">Ready · 2 min read-aloud</span>
@@ -102,6 +108,7 @@
       </article>
 
       <div class="meter-well" aria-label="Acoustic meter">
+        <div class="level-meter" aria-hidden="true"><div id="drill-level-fill" class="level-fill"></div></div>
         <canvas id="drill-meter" class="meter-canvas" width="700" height="72"></canvas>
         <div class="meter-readouts">
           <span id="drill-status">Ready · Take 1</span>

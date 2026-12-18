@@ -84,6 +84,31 @@ export class SpeechRecorder {
     this._startTime = 0;
   }
 
+  // Synchronous iOS Safari unlock: call directly inside the tap handler BEFORE any await.
+  // Creates the AudioContext and kicks off resume() while the user gesture is still active.
+  unlockFromGesture() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!this.audioCtx || this.audioCtx.state === "closed") {
+        this.audioCtx = new Ctx();
+        this.audioCtx.addEventListener("statechange", this._onStateChange);
+      }
+      if (this.audioCtx.state !== "running") {
+        const p = this.audioCtx.resume();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      }
+      const buf = this.audioCtx.createBuffer(1, 1, this.audioCtx.sampleRate);
+      const src = this.audioCtx.createBufferSource();
+      src.buffer = buf;
+      src.connect(this.audioCtx.destination);
+      src.start(0);
+      this.sampleRate = this.audioCtx.sampleRate;
+    } catch {
+      // ensureAudioContext() will retry
+    }
+  }
+
   // Must be called strictly inside a user tap/click handler for iOS Safari unlock
   async ensureAudioContext() {
     const Ctx = window.AudioContext || window.webkitAudioContext;
@@ -131,8 +156,16 @@ export class SpeechRecorder {
     this.totalPcmSamples = 0;
     this.interrupted = false;
     this.transcriptParts = [];
-    this.transcriptStatus = enableTranscript ? "active" : "off";
     this._startTime = performance.now();
+
+    // iOS Safari can leave (or re-suspend) the context after the permission sheet closes.
+    if (this.audioCtx && this.audioCtx.state !== "running") {
+      try {
+        await this.audioCtx.resume();
+      } catch {
+        // decode fallback below covers a capture that stays silent
+      }
+    }
 
     // Live PCM capture for deterministic DSP + WAV fallback
     this.sourceNode = this.audioCtx.createMediaStreamSource(this.stream);
@@ -325,11 +358,47 @@ export class SpeechRecorder {
     }
 
     // Merge captured PCM chunks
-    const pcm = new Float32Array(this.totalPcmSamples);
+    let pcm = new Float32Array(this.totalPcmSamples);
     let offset = 0;
     for (const c of this.pcmChunks) {
       pcm.set(c, offset);
       offset += c.length;
+    }
+    let pcmSampleRate = this.sampleRate;
+
+    // iOS Safari fallback: if live ScriptProcessor PCM is missing or (near) all-zero
+    // while MediaRecorder produced audio, decode the recorded blob instead.
+    let livePeak = 0;
+    for (let i = 0; i < pcm.length; i++) {
+      const a = Math.abs(pcm[i]);
+      if (a > livePeak) livePeak = a;
+    }
+    this.lastCaptureSource = "live-pcm";
+    if ((pcm.length === 0 || livePeak < 1e-4) && blob && blob.size > 0 && this.audioCtx) {
+      try {
+        const arr = await blob.arrayBuffer();
+        const decoded = await new Promise((resolve, reject) => {
+          const p = this.audioCtx.decodeAudioData(arr, resolve, reject);
+          if (p && typeof p.then === "function") p.then(resolve, reject);
+        });
+        if (decoded && decoded.length > 0) {
+          const nCh = decoded.numberOfChannels;
+          const out = new Float32Array(decoded.length);
+          for (let c = 0; c < nCh; c++) {
+            const ch = decoded.getChannelData(c);
+            for (let i = 0; i < out.length; i++) out[i] += ch[i] / nCh;
+          }
+          let decPeak = 0;
+          for (let i = 0; i < out.length; i++) decPeak = Math.max(decPeak, Math.abs(out[i]));
+          if (decPeak > livePeak) {
+            pcm = out;
+            pcmSampleRate = decoded.sampleRate;
+            this.lastCaptureSource = "decoded-blob";
+          }
+        }
+      } catch {
+        // keep live PCM
+      }
     }
 
     // PCM/WAV fallback if MediaRecorder failed or yielded 0-byte blob
@@ -339,11 +408,12 @@ export class SpeechRecorder {
     }
 
     const transcriptText = this.transcriptParts.join(" ").trim();
-    const durationMs = Math.round((pcm.length / this.sampleRate) * 1000);
+    const durationMs = Math.round((pcm.length / pcmSampleRate) * 1000);
 
     return {
       pcm,
-      sampleRate: this.sampleRate,
+      sampleRate: pcmSampleRate,
+      captureSource: this.lastCaptureSource,
       blob,
       mimeType: finalMime,
       bytes: blob.size,
