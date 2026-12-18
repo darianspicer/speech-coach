@@ -1,0 +1,89 @@
+/* Speech Coach v1 — Design System Tokens (Iris UX Spec, Dec 18, 2026) */
+/* All hex colors live strictly in this file. Local subset WOFF fonts; zero CDN calls. */
+
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  src: url("./fonts/plus-jakarta-sans.woff") format("woff");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Inter";
+  src: url("./fonts/inter.woff") format("woff");
+  font-weight: 400 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("./fonts/jetbrains-mono.woff") format("woff");
+  font-weight: 400 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --sc-bg-canvas: #F6F4F0;
+  --sc-bg-surface: #FFFFFF;
+  --sc-bg-sunken: #ECE9E3;
+  --sc-bg-inverse: #1D1B19;
+
+  --sc-text-primary: #1D1B19;
+  --sc-text-secondary: #5A554E;
+  --sc-text-muted: #6B655D;
+  --sc-text-on-inverse: #F6F4F0;
+  --sc-text-on-accent: #FFFFFF;
+
+  --sc-accent: #8A3B12;
+  --sc-accent-hover: #6E2E0C;
+  --sc-accent-soft: #F3E7DE;
+
+  --sc-border-control: #8C857B;
+  --sc-border-subtle: #DDD8D0;
+
+  --sc-ok: #2F5E45;
+  --sc-ok-soft: #E4EDE7;
+  --sc-warn: #7A5300;
+  --sc-warn-soft: #F6EEDC;
+  --sc-block: #9B2C2C;
+  --sc-block-soft: #F6E4E2;
+
+  --sc-focus: #1F4E8C;
+  --sc-meter-trace: #3A3632;
+  --sc-meter-target: #2F5E45;
+  --sc-meter-gap: #E3DFD8;
+
+  --sc-font-ui: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --sc-font-read: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --sc-font-num: "JetBrains Mono", ui-monospace, Menlo, monospace;
+
+  --sc-type-1: 12px;
+  --sc-type-2: 14px;
+  --sc-type-3: 16px;
+  --sc-type-4: 20px;
+  --sc-type-5: 28px;
+
+  --sc-lh-1: 16px;
+  --sc-lh-2: 20px;
+  --sc-lh-3: 24px;
+  --sc-lh-4: 28px;
+  --sc-lh-5: 36px;
+
+  --sc-space-1: 4px;
+  --sc-space-2: 8px;
+  --sc-space-3: 12px;
+  --sc-space-4: 16px;
+  --sc-space-5: 24px;
+  --sc-space-6: 32px;
+  --sc-space-7: 48px;
+
+  --sc-target-min: 44px;
+  --sc-cta-h-mobile: 56px;
+  --sc-cta-h-desktop: 52px;
+
+  --sc-radius: 8px;
+  --sc-focus-ring: 2px;
+}

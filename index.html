@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Speech Coach — Executive Vocal Drills</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="./tokens.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand-row">
+        <h1 class="wordmark">Speech Coach</h1>
+        <select id="day-select" class="day-select" aria-label="Weekday drill set">
+          <option value="mon">Mon</option>
+          <option value="tue">Tue</option>
+          <option value="wed">Wed</option>
+          <option value="thu">Thu</option>
+          <option value="fri">Fri</option>
+        </select>
+      </div>
+
+      <nav class="mode-tabs" role="tablist" aria-label="Coach modes">
+        <button id="tab-warmup" class="mode-tab" role="tab" aria-selected="true" aria-controls="panel-warmup" data-mode="warmup" type="button">Warm-Up</button>
+        <button id="tab-drill" class="mode-tab" role="tab" aria-selected="false" aria-controls="panel-drill" data-mode="drill" type="button">Drill</button>
+        <button id="tab-scorecard" class="mode-tab" role="tab" aria-selected="false" aria-controls="panel-scorecard" data-mode="scorecard" type="button">Scorecard</button>
+      </nav>
+
+      <div class="header-right">
+        <span id="local-badge" class="local-badge">On this device</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <div id="sr-live" class="sr-only" aria-live="polite"></div>
+    <p id="weekend-note" class="weekend-note hidden">Weekend · Friday set</p>
+
+    <!-- In-flow banners & Undo toast -->
+    <div id="banner-slot" class="hidden"></div>
+    <div id="undo-slot" class="hidden"></div>
+
+    <!-- MODE 1: WARM-UP (2 min) -->
+    <section id="panel-warmup" role="tabpanel" aria-labelledby="tab-warmup">
+      <div class="control-bar">
+        <span id="warmup-timer" class="timer-readout">2:00</span>
+        <div class="pacer-controls">
+          <div class="segmented-group" role="group" aria-label="Target pace WPM">
+            <button class="seg-btn" type="button" data-wpm="135" aria-pressed="false">135</button>
+            <button class="seg-btn" type="button" data-wpm="145" aria-pressed="true">145</button>
+            <button class="seg-btn" type="button" data-wpm="155" aria-pressed="false">155</button>
+          </div>
+          <button id="btn-visual-pacer" class="btn-secondary" type="button" aria-pressed="true">Pacer: on</button>
+        </div>
+      </div>
+
+      <article class="surface-card">
+        <div class="card-header">
+          <span id="warmup-theme" class="caption"></span>
+          <span id="warmup-word-count" class="caption mono"></span>
+        </div>
+        <p id="warmup-paragraph" class="reading-text"></p>
+        <div class="cadence-track" aria-hidden="true">
+          <div id="cadence-fill" class="cadence-fill"></div>
+        </div>
+      </article>
+
+      <div class="meter-well" aria-label="Acoustic meter">
+        <canvas id="warmup-meter" class="meter-canvas" width="700" height="72"></canvas>
+        <div class="meter-readouts">
+          <span id="warmup-status">Ready · 2 min read-aloud</span>
+          <span id="warmup-live-pace">Pace: —</span>
+          <span id="warmup-live-pauses">Pauses: 0</span>
+        </div>
+      </div>
+
+      <button id="btn-warmup-cta" class="btn-primary" type="button">Start warm-up</button>
+
+      <div id="warmup-result" class="surface-card hidden"></div>
+    </section>
+
+    <!-- MODE 2: CORE DRILL + TAKE 1 vs TAKE 2 -->
+    <section id="panel-drill" role="tabpanel" aria-labelledby="tab-drill" class="hidden">
+      <div class="control-bar">
+        <span id="drill-timer" class="timer-readout">0:00</span>
+        <span id="drill-category" class="caption"></span>
+      </div>
+
+      <article class="surface-card">
+        <div class="card-header">
+          <span class="caption">Core drill prompt (60–90s, no notes)</span>
+          <button id="btn-edit-prompt" class="btn-secondary" type="button">Edit prompt</button>
+        </div>
+        <p id="drill-prompt-display" class="prompt-text"></p>
+        <div id="drill-prompt-editor" class="form-row hidden">
+          <label for="drill-prompt-input" class="sr-only">Custom drill prompt</label>
+          <input id="drill-prompt-input" class="prompt-input" type="text" />
+          <button id="btn-save-prompt" class="btn-secondary" type="button">Save prompt</button>
+        </div>
+      </article>
+
+      <div class="meter-well" aria-label="Acoustic meter">
+        <canvas id="drill-meter" class="meter-canvas" width="700" height="72"></canvas>
+        <div class="meter-readouts">
+          <span id="drill-status">Ready · Take 1</span>
+          <span id="drill-live-pace">Pace: —</span>
+          <span id="drill-live-pauses">Pauses: 0</span>
+        </div>
+      </div>
+
+      <button id="btn-drill-cta" class="btn-primary" type="button">Record Take 1</button>
+
+      <div id="drill-take1-card" class="surface-card hidden"></div>
+      <div id="drill-compare-card" class="surface-card hidden"></div>
+    </section>
+
+    <!-- MODE 3: SCORECARD, WATCH LIST & TREND -->
+    <section id="panel-scorecard" role="tabpanel" aria-labelledby="tab-scorecard" class="hidden">
+      <article class="surface-card">
+        <div class="card-header">
+          <h2 class="section-heading">4 Vocal Dimensions (1–5)</h2>
+          <span class="caption">Target 4+ · any 2 is a blocker</span>
+        </div>
+        <div id="scorecard-measured-summary" class="caption"></div>
+        <div id="rubric-rows"></div>
+        <div class="form-row">
+          <label for="top-fix-input" class="sr-only">Top fix for next time</label>
+          <input id="top-fix-input" class="text-input" type="text" placeholder="Top fix for next time (e.g., hold volume through final word)" />
+          <button id="btn-save-session" class="btn-primary" type="button">Save session</button>
+        </div>
+        <div id="session-saved-note" class="caption hidden"></div>
+      </article>
+
+      <article class="surface-card">
+        <div class="card-header">
+          <h2 class="section-heading">Personal Watch List</h2>
+          <span class="caption">Add only what the audio actually shows</span>
+        </div>
+        <div class="form-row">
+          <label for="watch-word" class="sr-only">Word or phrase</label>
+          <input id="watch-word" class="text-input" type="text" placeholder="Word or phrase (e.g., prioritization)" />
+          <label for="watch-fix" class="sr-only">Target fix</label>
+          <input id="watch-fix" class="text-input" type="text" placeholder="What happens / target fix" />
+          <button id="btn-add-watch" class="btn-secondary" type="button">Add item</button>
+        </div>
+        <div id="watchlist-container"></div>
+      </article>
+
+      <article class="surface-card">
+        <div class="card-header">
+          <h2 class="section-heading">Session History &amp; Trend</h2>
+          <div class="action-row">
+            <button id="btn-export-json" class="btn-secondary" type="button">Export JSON</button>
+            <button id="btn-import-json" class="btn-secondary" type="button">Import JSON</button>
+            <input id="import-file-input" type="file" accept="application/json" class="hidden" />
+            <button id="btn-clear-data" class="btn-secondary btn-danger-outline" type="button">Clear all local data</button>
+          </div>
+        </div>
+        <div id="trend-chart-wrap"></div>
+        <div id="session-history-wrap"></div>
+      </article>
+    </section>
+
+    <!-- Below-the-fold Privacy & Optional Transcript Control -->
+    <section class="privacy-strip" aria-label="Privacy and transcript options">
+      <label class="toggle-label" for="toggle-transcript">
+        <input id="toggle-transcript" type="checkbox" />
+        <span>Enable optional live browser transcript (off by default — sends audio to browser/OS speech service)</span>
+      </label>
+      <p id="transcript-disclosure" class="caption hidden">
+        Browser speech recognition is opt-in. Audio is sent to your browser/OS speech service while enabled, and word-diff is approximate.
+      </p>
+    </section>
+  </main>
+
+  <footer class="app-footer">
+    <p id="privacy-footer" class="caption">Specified, directed, and evaluated using AI tools. Audio never leaves this device.</p>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

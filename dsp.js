@@ -1,0 +1,587 @@
+// Speech Coach v1 — Pure Client-Side Web Audio DSP Engine (Zero Dependencies)
+// Works identically in browser and Node.js for deterministic 36-case evals.
+// Ratified P4/U4: end-of-sentence energy drop compares final 15–20% voiced energy against clause MEDIAN ("vs median").
+
+import { FILLER_PATTERNS, DATED_PHRASE_PATTERNS, countWords } from "./drills.js";
+
+export const DSP_VERSION = "1.0.0";
+export const TARGET_SR = 16000;
+
+export function resampleTo16k(samples, sampleRate) {
+  if (sampleRate === TARGET_SR) {
+    return samples instanceof Float32Array ? samples : new Float32Array(samples);
+  }
+  const ratio = sampleRate / TARGET_SR;
+  const outLen = Math.max(1, Math.floor(samples.length / ratio));
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const a = samples[idx] || 0;
+    const b = samples[Math.min(idx + 1, samples.length - 1)] || 0;
+    out[i] = a + (b - a) * frac;
+  }
+  return out;
+}
+
+function percentile(sortedArr, p) {
+  if (!sortedArr.length) return -96;
+  const idx = Math.min(sortedArr.length - 1, Math.max(0, Math.floor((sortedArr.length - 1) * p)));
+  return sortedArr[idx];
+}
+
+function median(arr) {
+  if (!arr.length) return 0;
+  const s = Array.from(arr).sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+}
+
+function goertzelPower(samples, sr, freq) {
+  const N = samples.length;
+  if (N === 0) return 0;
+  const k = Math.round((N * freq) / sr);
+  const omega = (2 * Math.PI * k) / N;
+  const coeff = 2 * Math.cos(omega);
+  let s0 = 0, s1 = 0, s2 = 0;
+  for (let i = 0; i < N; i++) {
+    s0 = samples[i] + coeff * s1 - s2;
+    s2 = s1;
+    s1 = s0;
+  }
+  return (s1 * s1 + s2 * s2 - coeff * s1 * s2) / (N * N);
+}
+
+// YIN pitch estimator on a single 40ms frame at 16kHz (70–400 Hz => tau 40..228)
+export function yinPitchFrame(frame, sr = TARGET_SR, minFreq = 70, maxFreq = 400, threshold = 0.15) {
+  const tauMin = Math.max(2, Math.floor(sr / maxFreq));
+  const tauMax = Math.min(Math.floor(frame.length / 2), Math.floor(sr / minFreq));
+  if (tauMax <= tauMin) return { f0: 0, aperiodicity: 1 };
+
+  const diff = new Float32Array(tauMax + 1);
+  const W = frame.length - tauMax;
+  for (let tau = 1; tau <= tauMax; tau++) {
+    let sum = 0;
+    for (let j = 0; j < W; j++) {
+      const d = frame[j] - frame[j + tau];
+      sum += d * d;
+    }
+    diff[tau] = sum;
+  }
+
+  const cmnd = new Float32Array(tauMax + 1);
+  cmnd[0] = 1;
+  let runningSum = 0;
+  for (let tau = 1; tau <= tauMax; tau++) {
+    runningSum += diff[tau];
+    cmnd[tau] = runningSum > 1e-12 ? (diff[tau] * tau) / runningSum : 1;
+  }
+
+  let bestTau = -1;
+  for (let tau = tauMin; tau <= tauMax; tau++) {
+    if (cmnd[tau] < threshold) {
+      while (tau + 1 <= tauMax && cmnd[tau + 1] < cmnd[tau]) {
+        tau++;
+      }
+      bestTau = tau;
+      break;
+    }
+  }
+
+  if (bestTau === -1) {
+    // Check global minimum if close to threshold for weak harmonics? No — keep strict voicing to reject noise.
+    return { f0: 0, aperiodicity: 1 };
+  }
+
+  // Parabolic interpolation around bestTau
+  let refinedTau = bestTau;
+  if (bestTau > tauMin && bestTau < tauMax) {
+    const s0 = cmnd[bestTau - 1];
+    const s1 = cmnd[bestTau];
+    const s2 = cmnd[bestTau + 1];
+    const denom = 2 * (2 * s1 - s2 - s0);
+    if (Math.abs(denom) > 1e-12) {
+      refinedTau = bestTau + (s2 - s0) / denom;
+    }
+  }
+
+  return { f0: sr / refinedTau, aperiodicity: cmnd[bestTau] };
+}
+
+function linearSlope(xs, ys) {
+  const n = xs.length;
+  if (n < 3) return 0;
+  let sx = 0, sy = 0, sxx = 0, sxy = 0;
+  for (let i = 0; i < n; i++) {
+    sx += xs[i];
+    sy += ys[i];
+    sxx += xs[i] * xs[i];
+    sxy += xs[i] * ys[i];
+  }
+  const denom = n * sxx - sx * sx;
+  return Math.abs(denom) > 1e-9 ? (n * sxy - sx * sy) / denom : 0;
+}
+
+export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
+  const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const samples = resampleTo16k(rawSamples, sampleRate);
+  const sr = TARGET_SR;
+  const durationSec = samples.length / sr;
+
+  // Clipping check across raw signal
+  let clippedCount = 0;
+  let totalEnergy = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const a = Math.abs(samples[i]);
+    if (a >= 0.99) clippedCount++;
+    totalEnergy += a * a;
+  }
+  const clipRatio = samples.length ? clippedCount / samples.length : 0;
+  const overallRms = Math.sqrt(totalEnergy / Math.max(1, samples.length));
+  const overallDb = overallRms > 1e-9 ? 20 * Math.log10(overallRms) : -96;
+
+  // 20ms frame (320 samples), 10ms hop (160 samples)
+  const frameLen = 320;
+  const hopLen = 160;
+  const hopSec = hopLen / sr; // 0.01s
+  const numFrames = Math.max(0, Math.floor((samples.length - frameLen) / hopLen) + 1);
+  const frameDb = new Float32Array(numFrames);
+
+  for (let f = 0; f < numFrames; f++) {
+    const start = f * hopLen;
+    let sum = 0;
+    for (let i = 0; i < frameLen; i++) {
+      const v = samples[start + i];
+      sum += v * v;
+    }
+    const rms = Math.sqrt(sum / frameLen);
+    frameDb[f] = rms > 1e-5 ? 20 * Math.log10(rms) : -96;
+  }
+
+  // Hum check (50 Hz / 60 Hz dominance over first up to 4s)
+  const humSlice = samples.subarray(0, Math.min(samples.length, sr * 4));
+  const hum50 = goertzelPower(humSlice, sr, 50);
+  const hum60 = goertzelPower(humSlice, sr, 60);
+  const meanSq = totalEnergy / Math.max(1, samples.length);
+  const humRatio = meanSq > 1e-9 ? (hum50 + hum60) / meanSq : 0;
+  const humDominant = humRatio > 0.45 && overallDb > -50;
+
+  // Noise floor & baseline dBFS
+  const sortedDb = Array.from(frameDb).sort((a, b) => a - b);
+  const noiseFloorDb = percentile(sortedDb, 0.1);
+  const p90Db = percentile(sortedDb, 0.9);
+
+  // Initial voiced candidates (skip first 300ms if take > 2s)
+  const skipFrames = durationSec > 2.0 ? 30 : 0;
+  const prelimThresh = Math.max(noiseFloorDb + 9, -55);
+  const prelimVoiced = [];
+  for (let f = skipFrames; f < numFrames; f++) {
+    if (frameDb[f] >= prelimThresh) prelimVoiced.push(frameDb[f]);
+  }
+  const baselineDb = prelimVoiced.length ? median(prelimVoiced) : p90Db;
+  const snrDb = baselineDb - noiseFloorDb;
+
+  // Adaptive speech threshold with 30ms hysteresis (3 frames)
+  const speechThreshDb = Math.max(noiseFloorDb + 9, baselineDb - 25, -55);
+  const releaseThreshDb = speechThreshDb - 3;
+  const voiced = new Uint8Array(numFrames);
+  let active = false;
+  let silentStreak = 0;
+  for (let f = 0; f < numFrames; f++) {
+    if (!active) {
+      if (frameDb[f] >= speechThreshDb) {
+        active = true;
+        silentStreak = 0;
+        voiced[f] = 1;
+      }
+    } else {
+      if (frameDb[f] >= releaseThreshDb) {
+        silentStreak = 0;
+        voiced[f] = 1;
+      } else {
+        silentStreak++;
+        if (silentStreak <= 3) {
+          voiced[f] = 1;
+        } else {
+          active = false;
+          for (let k = Math.max(0, f - 2); k <= f; k++) voiced[k] = 0;
+        }
+      }
+    }
+  }
+
+  // Trim leading and trailing silence
+  let firstVoiced = -1;
+  let lastVoiced = -1;
+  let voicedFramesCount = 0;
+  for (let f = 0; f < numFrames; f++) {
+    if (voiced[f]) {
+      if (firstVoiced === -1) firstVoiced = f;
+      lastVoiced = f;
+      voicedFramesCount++;
+    }
+  }
+  const voicedSec = voicedFramesCount * hopSec;
+  const activeSpanSec = firstVoiced !== -1 ? (lastVoiced - firstVoiced + 1) * hopSec : 0;
+
+  // YIN F0 tracking on 2x-decimated 8 kHz signal (40ms = 320 samples, 20ms stride)
+  // 70–400 Hz is well below 4 kHz Nyquist; 8x faster while keeping sub-Hz parabolic precision.
+  const sr8k = 8000;
+  const len8k = Math.floor(samples.length / 2);
+  const samples8k = new Float32Array(len8k);
+  for (let i = 0; i < len8k; i++) {
+    samples8k[i] = 0.5 * (samples[i * 2] + samples[i * 2 + 1]);
+  }
+  const f0Len8k = 320;
+  const hop8k = 80; // 10ms at 8kHz
+  const rawF0 = new Float32Array(numFrames);
+  let pitchedFrames = 0;
+  let checkedVoiced = 0;
+  for (let f = 0; f < numFrames; f += 2) {
+    if (!voiced[f]) continue;
+    checkedVoiced++;
+    const start8k = f * hop8k;
+    if (start8k + f0Len8k > len8k) break;
+    const res = yinPitchFrame(samples8k.subarray(start8k, start8k + f0Len8k), sr8k, 70, 400, 0.15);
+    if (res.f0 > 0) {
+      rawF0[f] = res.f0;
+      if (f + 1 < numFrames && voiced[f + 1]) rawF0[f + 1] = res.f0;
+      pitchedFrames++;
+    }
+  }
+  const pitchVoicingRatio = checkedVoiced > 0 ? pitchedFrames / checkedVoiced : 0;
+
+  // Bad-audio honesty guards
+  const qualityFlags = {
+    tooShort: durationSec < 1.0,
+    noSpeech: voicedSec < 1.0 || pitchedFrames < 10,
+    tooQuiet: baselineDb < -45,
+    clipping: clipRatio >= 0.01,
+    humDominant,
+    noisy: (snrDb < 10 && voicedSec >= 1.0 && noiseFloorDb > -48) || (voicedFramesCount >= 30 && pitchVoicingRatio < 0.18),
+    shortAdvisory: durationSec >= 1.0 && durationSec < 10.0
+  };
+
+  let guardReason = null;
+  if (qualityFlags.tooShort) guardReason = "Too short to score (under 1 second).";
+  else if (qualityFlags.humDominant) guardReason = "Background hum detected without clear speech.";
+  else if (qualityFlags.tooQuiet) guardReason = "Low mic input — move closer or check your input device.";
+  else if (qualityFlags.clipping) guardReason = "Input is distorting (clipping) — lower input gain or move back.";
+  else if (qualityFlags.noSpeech) guardReason = "No speech detected in this recording.";
+  else if (qualityFlags.noisy) guardReason = "Background noise is too high for reliable acoustic scoring.";
+
+  const reliable = !guardReason;
+
+  // Pauses (>= 250ms inside [firstVoiced, lastVoiced])
+  const pauses = [];
+  if (firstVoiced !== -1) {
+    let runStart = -1;
+    for (let f = firstVoiced; f <= lastVoiced; f++) {
+      if (!voiced[f]) {
+        if (runStart === -1) runStart = f;
+      } else if (runStart !== -1) {
+        const durSec = (f - runStart) * hopSec;
+        if (durSec >= 0.25) {
+          const kind = durSec < 0.8 ? "short" : durSec <= 1.5 ? "intentional" : "long";
+          pauses.push({ startSec: runStart * hopSec, endSec: f * hopSec, durationSec: durSec, kind });
+        }
+        runStart = -1;
+      }
+    }
+  }
+
+  const intentionalPauses = pauses.filter((p) => p.kind === "intentional");
+  const beatPauses = pauses.filter((p) => p.durationSec >= 0.8); // intentional or long
+  const avgPauseSec = pauses.length
+    ? pauses.reduce((acc, p) => acc + p.durationSec, 0) / pauses.length
+    : 0;
+
+  // Rushed stretch: >18s of speech without a >=0.8s pause
+  let maxStretchSec = 0;
+  if (firstVoiced !== -1) {
+    let segStart = firstVoiced * hopSec;
+    for (const p of beatPauses) {
+      maxStretchSec = Math.max(maxStretchSec, p.startSec - segStart);
+      segStart = p.endSec;
+    }
+    maxStretchSec = Math.max(maxStretchSec, (lastVoiced + 1) * hopSec - segStart);
+  }
+  const rushedStretch = maxStretchSec > 18.0;
+
+  // Syllable-nuclei pace estimate
+  const smoothDb = new Float32Array(numFrames);
+  for (let f = 0; f < numFrames; f++) {
+    const a = frameDb[Math.max(0, f - 1)];
+    const b = frameDb[f];
+    const c = frameDb[Math.min(numFrames - 1, f + 1)];
+    smoothDb[f] = (a + b + c) / 3;
+  }
+  const peakMinDb = baselineDb - 14;
+  const minPeakGapFrames = 10; // 100ms
+  let nucleiCount = 0;
+  let lastPeakFrame = -100;
+  let minSinceLastPeak = 999;
+
+  for (let f = Math.max(1, firstVoiced); f <= Math.min(numFrames - 2, lastVoiced); f++) {
+    if (!voiced[f]) {
+      minSinceLastPeak = -96;
+      continue;
+    }
+    if (smoothDb[f] < minSinceLastPeak) minSinceLastPeak = smoothDb[f];
+    const isLocalMax =
+      smoothDb[f] >= smoothDb[f - 1] &&
+      smoothDb[f] > smoothDb[f + 1] &&
+      smoothDb[f] >= peakMinDb;
+    if (isLocalMax && f - lastPeakFrame >= minPeakGapFrames) {
+      const dipFromPrev = lastPeakFrame < 0 ? 10 : smoothDb[lastPeakFrame] - minSinceLastPeak;
+      const riseFromDip = smoothDb[f] - minSinceLastPeak;
+      if (lastPeakFrame < 0 || (dipFromPrev >= 2.0 && riseFromDip >= 2.0)) {
+        nucleiCount++;
+        lastPeakFrame = f;
+        minSinceLastPeak = smoothDb[f];
+      }
+    }
+  }
+
+  const syllablesPerMin = activeSpanSec > 0 ? (nucleiCount / activeSpanSec) * 60 : 0;
+  const estimatedWpm = activeSpanSec > 0 ? Math.round(syllablesPerMin / 1.45) : 0;
+
+  // Script WPM (if read-aloud completed) & Transcript WPM (if opt-in transcript present)
+  const scriptWordCount = options.scriptWordCount || 0;
+  const scriptWpm =
+    scriptWordCount > 0 && activeSpanSec > 0 ? Math.round((scriptWordCount / activeSpanSec) * 60) : null;
+  const transcriptWords = options.transcript ? countWords(options.transcript) : 0;
+  const transcriptWpm =
+    transcriptWords > 0 && activeSpanSec > 0 ? Math.round((transcriptWords / activeSpanSec) * 60) : null;
+
+  // Primary display WPM + explicit source label
+  let displayWpm = estimatedWpm;
+  let wpmSource = "≈ WPM · acoustic estimate";
+  if (transcriptWpm !== null) {
+    displayWpm = transcriptWpm;
+    wpmSource = "transcript word count";
+  } else if (scriptWpm !== null && options.completedReadAloud) {
+    displayWpm = scriptWpm;
+    wpmSource = "script word count";
+  }
+
+  // Filter F0 octave jumps (>12 st from local 5-frame median)
+  const cleanF0 = new Float32Array(numFrames);
+  const allPitched = [];
+  for (let f = 0; f < numFrames; f++) {
+    if (rawF0[f] <= 0) continue;
+    const neigh = [];
+    for (let k = Math.max(0, f - 4); k <= Math.min(numFrames - 1, f + 4); k++) {
+      if (rawF0[k] > 0) neigh.push(rawF0[k]);
+    }
+    const localMed = neigh.length >= 3 ? median(neigh) : rawF0[f];
+    const diffSt = Math.abs(12 * Math.log2(rawF0[f] / localMed));
+    if (diffSt <= 12) {
+      cleanF0[f] = rawF0[f];
+      allPitched.push(rawF0[f]);
+    }
+  }
+
+  const medianF0 = allPitched.length ? median(allPitched) : 0;
+  const semitones = medianF0 > 0 ? allPitched.map((v) => 12 * Math.log2(v / medianF0)).sort((a, b) => a - b) : [];
+  const pitchSpreadSt = semitones.length >= 5 ? percentile(semitones, 0.9) - percentile(semitones, 0.1) : 0;
+  const monotone = reliable && pitchSpreadSt < 4.0;
+
+  // Clause segmentation (split on pauses >= 500ms, fallback >= 250ms)
+  const splitPauses = pauses.filter((p) => p.durationSec >= 0.5);
+  const clausePauses = splitPauses.length ? splitPauses : pauses;
+  const clauses = [];
+  if (firstVoiced !== -1) {
+    let cStart = firstVoiced;
+    for (const p of clausePauses) {
+      const pStartFrame = Math.round(p.startSec / hopSec);
+      const pEndFrame = Math.round(p.endSec / hopSec);
+      clauses.push([cStart, Math.max(cStart, pStartFrame - 1)]);
+      cStart = Math.min(lastVoiced, pEndFrame);
+    }
+    clauses.push([cStart, lastVoiced]);
+  }
+
+  let validClauseCount = 0;
+  let risingEndings = 0;
+  let fallingEndings = 0;
+  let trailingOffCount = 0;
+  const clauseDropsDb = [];
+  const clauseEndSlopes = [];
+
+  for (const [cStart, cEnd] of clauses) {
+    const vFrames = [];
+    for (let f = cStart; f <= cEnd; f++) {
+      if (voiced[f]) vFrames.push(f);
+    }
+    if (vFrames.length < 40) continue; // require >= 400ms voiced
+    validClauseCount++;
+
+    // End-of-sentence volume drop: final 15–20% (18%) of voiced frames vs clause MEDIAN (ratified P4/U4)
+    const vDb = vFrames.map((f) => frameDb[f]);
+    const clauseMedDb = median(vDb);
+    const tailCount = Math.max(3, Math.round(vFrames.length * 0.18));
+    const tailDb = vDb.slice(-tailCount);
+    const tailMeanDb = tailDb.reduce((a, b) => a + b, 0) / tailDb.length;
+    const dropDb = tailMeanDb - clauseMedDb;
+    clauseDropsDb.push(dropDb);
+    if (dropDb <= -6.0) trailingOffCount++;
+
+    // Final-400ms inflection slope (semitones/sec)
+    const endFrame = vFrames[vFrames.length - 1];
+    const windowStart = Math.max(cStart, endFrame - 40);
+    const xs = [];
+    const ys = [];
+    if (medianF0 > 0) {
+      for (let f = windowStart; f <= endFrame; f++) {
+        if (cleanF0[f] > 0) {
+          xs.push((f - windowStart) * hopSec);
+          ys.push(12 * Math.log2(cleanF0[f] / medianF0));
+        }
+      }
+    }
+    if (xs.length >= 6) {
+      const slope = linearSlope(xs, ys);
+      clauseEndSlopes.push(slope);
+      if (slope >= 2.0) risingEndings++;
+      else if (slope <= -2.0) fallingEndings++;
+    }
+  }
+
+  const avgDropDb = clauseDropsDb.length
+    ? clauseDropsDb.reduce((a, b) => a + b, 0) / clauseDropsDb.length
+    : 0;
+  const endEnergyPctVsMedian = Math.max(
+    0,
+    Math.min(150, Math.round(Math.pow(10, avgDropDb / 20) * 100))
+  );
+  const trailingOff = reliable && trailingOffCount > 0;
+  const uptalkCue = reliable && risingEndings > 0 && risingEndings >= fallingEndings;
+
+  // Pace zone classification (PRD: 135–155 target; <120 or >170 blocker)
+  let paceZone = "in-range";
+  if (!reliable) paceZone = "unreliable";
+  else if (displayWpm < 120 || displayWpm > 170) paceZone = "blocker";
+  else if (displayWpm < 135 || displayWpm > 155) paceZone = "caution";
+
+  // Suggested Speed & Pacing 1–5 score (only dimension with suggestion per Iris §5)
+  let suggestedSpeedScore = null;
+  if (reliable) {
+    if (displayWpm < 120 || displayWpm > 170 || rushedStretch) suggestedSpeedScore = 2;
+    else if (displayWpm >= 135 && displayWpm <= 155 && intentionalPauses.length >= 1) suggestedSpeedScore = 5;
+    else if (displayWpm >= 130 && displayWpm <= 160) suggestedSpeedScore = 4;
+    else suggestedSpeedScore = 3;
+  }
+
+  // Downsampled pitch trace (up to 120 points) for calm visual rendering
+  const tracePoints = [];
+  const step = Math.max(1, Math.floor(numFrames / 120));
+  for (let f = 0; f < numFrames; f += step) {
+    tracePoints.push({
+      t: Number((f * hopSec).toFixed(2)),
+      dbRel: Number((frameDb[f] - baselineDb).toFixed(1)),
+      st: cleanF0[f] > 0 && medianF0 > 0 ? Number((12 * Math.log2(cleanF0[f] / medianF0)).toFixed(2)) : null
+    });
+  }
+
+  const analysisMs = (typeof performance !== "undefined" ? performance.now() : Date.now()) - t0;
+
+  return {
+    dspVersion: DSP_VERSION,
+    reliable,
+    guardReason,
+    qualityFlags,
+    durationSec: Number(durationSec.toFixed(2)),
+    voicedSec: Number(voicedSec.toFixed(2)),
+    activeSpanSec: Number(activeSpanSec.toFixed(2)),
+    baselineDb: Number(baselineDb.toFixed(1)),
+    noiseFloorDb: Number(noiseFloorDb.toFixed(1)),
+    snrDb: Number(snrDb.toFixed(1)),
+    clipRatio: Number(clipRatio.toFixed(4)),
+    nucleiCount,
+    estimatedWpm,
+    scriptWpm,
+    transcriptWpm,
+    displayWpm: reliable ? displayWpm : null,
+    wpmSource,
+    paceZone,
+    suggestedSpeedScore,
+    pauses,
+    pauseCount: pauses.length,
+    intentionalPauseCount: intentionalPauses.length,
+    avgPauseSec: Number(avgPauseSec.toFixed(2)),
+    maxStretchSec: Number(maxStretchSec.toFixed(2)),
+    rushedStretch,
+    medianF0Hz: Number(medianF0.toFixed(1)),
+    pitchSpreadSt: Number(pitchSpreadSt.toFixed(2)),
+    monotone,
+    clauseCount: validClauseCount,
+    risingEndings,
+    fallingEndings,
+    uptalkCue,
+    clauseEndSlopes: clauseEndSlopes.map((v) => Number(v.toFixed(2))),
+    avgDropDb: Number(avgDropDb.toFixed(2)),
+    endEnergyPctVsMedian,
+    endEnergyLabel: "vs median",
+    trailingOffCount,
+    trailingOff,
+    tracePoints,
+    analysisMs: Number(analysisMs.toFixed(2))
+  };
+}
+
+export function analyzeTranscriptText(text, referenceScript = "") {
+  if (!text || !text.trim()) {
+    return { wordCount: 0, fillers: [], fillerTotal: 0, datedPhrases: [], datedTotal: 0, weCount: 0, iDecidedCount: 0, wordDiff: null };
+  }
+  const fillers = [];
+  let fillerTotal = 0;
+  for (const p of FILLER_PATTERNS) {
+    const m = text.match(p.regex);
+    if (m && m.length) {
+      fillers.push({ label: p.label, count: m.length });
+      fillerTotal += m.length;
+    }
+  }
+  const datedPhrases = [];
+  let datedTotal = 0;
+  for (const p of DATED_PHRASE_PATTERNS) {
+    const m = text.match(p.regex);
+    if (m && m.length) {
+      datedPhrases.push({ label: p.label, count: m.length });
+      datedTotal += m.length;
+    }
+  }
+  const weMatches = text.match(/\bwe\b/gi);
+  const iDecidedMatches = text.match(/\bi (?:decided|chose|cut|called|owned|led|shipped|stopped)\b/gi);
+
+  let wordDiff = null;
+  if (referenceScript && referenceScript.trim()) {
+    const norm = (s) =>
+      s
+        .toLowerCase()
+        .replace(/[^a-z0-9'\s-]/g, " ")
+        .split(/\s+/)
+        .filter(Boolean);
+    const refWords = norm(referenceScript);
+    const spokenSet = new Set(norm(text));
+    const missed = refWords.filter((w) => !spokenSet.has(w));
+    wordDiff = {
+      referenceCount: refWords.length,
+      missedWords: Array.from(new Set(missed)).slice(0, 12),
+      note: "Approximate (browser speech-to-text may auto-correct some dropped word endings)"
+    };
+  }
+
+  return {
+    wordCount: countWords(text),
+    fillers,
+    fillerTotal,
+    datedPhrases,
+    datedTotal,
+    weCount: weMatches ? weMatches.length : 0,
+    iDecidedCount: iDecidedMatches ? iDecidedMatches.length : 0,
+    wordDiff
+  };
+}
