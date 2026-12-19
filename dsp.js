@@ -4,7 +4,7 @@
 
 import { FILLER_PATTERNS, DATED_PHRASE_PATTERNS, countWords } from "./drills.js";
 
-export const DSP_VERSION = "2.0.0";
+export const DSP_VERSION = "4.0.0";
 export const TARGET_SR = 16000;
 
 export function resampleTo16k(samples, sampleRate) {
@@ -327,7 +327,7 @@ export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
     }
   }
 
-  const intentionalPauses = pauses.filter((p) => p.kind === "intentional");
+  const intentionalPauses = pauses.filter((p) => p.durationSec >= 0.8);
   const beatPauses = pauses.filter((p) => p.durationSec >= 0.8); // intentional or long
   const avgPauseSec = pauses.length
     ? pauses.reduce((acc, p) => acc + p.durationSec, 0) / pauses.length
@@ -427,16 +427,22 @@ export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
   // Clause segmentation (split on pauses >= 500ms, fallback >= 250ms)
   const splitPauses = pauses.filter((p) => p.durationSec >= 0.5);
   const clausePauses = splitPauses.length ? splitPauses : pauses;
-  const clauses = [];
+  const clauseSplitRule = splitPauses.length
+    ? "pause>=500ms"
+    : pauses.length
+    ? "fallback>=250ms"
+    : "single-run";
+
+  const rawClauseBounds = [];
   if (firstVoiced !== -1) {
     let cStart = firstVoiced;
     for (const p of clausePauses) {
       const pStartFrame = Math.round(p.startSec / hopSec);
       const pEndFrame = Math.round(p.endSec / hopSec);
-      clauses.push([cStart, Math.max(cStart, pStartFrame - 1)]);
+      rawClauseBounds.push([cStart, Math.max(cStart, pStartFrame - 1)]);
       cStart = Math.min(lastVoiced, pEndFrame);
     }
-    clauses.push([cStart, lastVoiced]);
+    rawClauseBounds.push([cStart, lastVoiced]);
   }
 
   let validClauseCount = 0;
@@ -445,24 +451,76 @@ export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
   let trailingOffCount = 0;
   const clauseDropsDb = [];
   const clauseEndSlopes = [];
+  const clauses = [];
+  const pins = [];
 
-  for (const [cStart, cEnd] of clauses) {
+  const fmtPinTime = (ms) => {
+    const s = Math.max(0, Math.round(ms / 1000));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return m + ":" + String(r).padStart(2, "0");
+  };
+
+  for (let idx = 0; idx < rawClauseBounds.length; idx++) {
+    const [cStart, cEnd] = rawClauseBounds[idx];
+    const startMs = Math.round(cStart * hopSec * 1000);
+    const endMs = Math.round((cEnd + 1) * hopSec * 1000);
+    const durationMs = Math.max(0, endMs - startMs);
+
     const vFrames = [];
     for (let f = cStart; f <= cEnd; f++) {
       if (voiced[f]) vFrames.push(f);
     }
-    if (vFrames.length < 40) continue; // require >= 400ms voiced
+    const voicedMs = Math.round(vFrames.length * hopSec * 1000);
+
+    // Peak amplitude inside clause range
+    const s0 = Math.max(0, cStart * hopLen);
+    const s1 = Math.min(samples.length, (cEnd + 1) * hopLen + frameLen);
+    let peakAmp = 0;
+    for (let i = s0; i < s1; i++) {
+      const a = Math.abs(samples[i]);
+      if (a > peakAmp) peakAmp = a;
+    }
+
+    const closeWinStartMs = Math.max(startMs, endMs - 15000);
+    const closeWin = { startMs: closeWinStartMs, endMs };
+
+    if (vFrames.length < 40) {
+      clauses.push({
+        id: "c" + (idx + 1),
+        index: idx + 1,
+        startMs,
+        endMs,
+        durationMs,
+        voicedMs,
+        valid: false,
+        medianDb: null,
+        tailDb: null,
+        trailOffDb: null,
+        trailOffFlag: false,
+        endSlopeSt: null,
+        uptalkFlag: false,
+        fallingFlag: false,
+        slopeMeasured: false,
+        peakAmp: Number(peakAmp.toFixed(3)),
+        closeWindow: closeWin,
+        pins: []
+      });
+      continue;
+    }
+
     validClauseCount++;
 
-    // End-of-sentence volume drop: final 15–20% (18%) of voiced frames vs clause MEDIAN (ratified P4/U4)
+    // End-of-phrase volume drop: final 18% of voiced frames vs clause MEDIAN (ratified P4/U4)
     const vDb = vFrames.map((f) => frameDb[f]);
     const clauseMedDb = median(vDb);
     const tailCount = Math.max(3, Math.round(vFrames.length * 0.18));
-    const tailDb = vDb.slice(-tailCount);
-    const tailMeanDb = tailDb.reduce((a, b) => a + b, 0) / tailDb.length;
+    const tailDbArr = vDb.slice(-tailCount);
+    const tailMeanDb = tailDbArr.reduce((a, b) => a + b, 0) / tailDbArr.length;
     const dropDb = tailMeanDb - clauseMedDb;
     clauseDropsDb.push(dropDb);
-    if (dropDb <= -6.0) trailingOffCount++;
+    const isTrailOff = dropDb <= -6.0;
+    if (isTrailOff) trailingOffCount++;
 
     // Final-400ms inflection slope (semitones/sec)
     const endFrame = vFrames[vFrames.length - 1];
@@ -477,13 +535,163 @@ export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
         }
       }
     }
+
+    let slopeMeasured = false;
+    let endSlopeSt = null;
+    let isUptalk = false;
+    let isFalling = false;
+
     if (xs.length >= 6) {
+      slopeMeasured = true;
       const slope = linearSlope(xs, ys);
+      endSlopeSt = Number(slope.toFixed(2));
       clauseEndSlopes.push(slope);
-      if (slope >= 2.0) risingEndings++;
-      else if (slope <= -2.0) fallingEndings++;
+      if (slope >= 2.0) {
+        risingEndings++;
+        isUptalk = true;
+      } else if (slope <= -2.0) {
+        fallingEndings++;
+        isFalling = true;
+      }
     }
+
+    const clausePins = [];
+    if (reliable) {
+      const timeStr = fmtPinTime(endMs);
+      if (isTrailOff) {
+        const p = {
+          id: "pin-trail-" + (idx + 1),
+          kind: "trail-off",
+          glyph: "↘",
+          tone: "block",
+          clauseId: "c" + (idx + 1),
+          atMs: endMs,
+          playStartMs: Math.max(0, endMs - 2000),
+          playEndMs: Math.min(Math.round(durationSec * 1000), endMs + 400),
+          label: "Trailed off (" + dropDb.toFixed(1) + " dB vs median)",
+          coaching: "Hold breath through the final noun",
+          timeLabel: timeStr
+        };
+        clausePins.push(p);
+        pins.push(p);
+      }
+      if (isUptalk) {
+        const p = {
+          id: "pin-uptalk-" + (idx + 1),
+          kind: "uptalk",
+          glyph: "▲",
+          tone: "warn",
+          clauseId: "c" + (idx + 1),
+          atMs: endMs,
+          playStartMs: Math.max(0, endMs - 2000),
+          playEndMs: Math.min(Math.round(durationSec * 1000), endMs + 400),
+          label: "Pitch rose (+" + Math.abs(endSlopeSt).toFixed(1) + " st/s)",
+          coaching: "Land your final word down, like a period",
+          timeLabel: timeStr
+        };
+        clausePins.push(p);
+        pins.push(p);
+      }
+    }
+
+    clauses.push({
+      id: "c" + (idx + 1),
+      index: idx + 1,
+      startMs,
+      endMs,
+      durationMs,
+      voicedMs,
+      valid: true,
+      medianDb: Number(clauseMedDb.toFixed(1)),
+      tailDb: Number(tailMeanDb.toFixed(1)),
+      trailOffDb: Number(dropDb.toFixed(2)),
+      trailOffFlag: reliable ? isTrailOff : false,
+      endSlopeSt: reliable ? endSlopeSt : null,
+      uptalkFlag: reliable ? isUptalk : false,
+      fallingFlag: reliable ? isFalling : false,
+      slopeMeasured: reliable ? slopeMeasured : false,
+      peakAmp: Number(peakAmp.toFixed(3)),
+      closeWindow: closeWin,
+      pins: clausePins
+    });
   }
+
+  // Measurable Rush (») & Missing pause (‖) pins — ONLY when cleanly measurable at $0 COGS
+  if (reliable && rushedStretch && firstVoiced !== -1) {
+    let segStart = firstVoiced * hopSec;
+    let longestEnd = (lastVoiced + 1) * hopSec;
+    let longestDur = 0;
+    for (const p of beatPauses) {
+      const d = p.startSec - segStart;
+      if (d > longestDur) {
+        longestDur = d;
+        longestEnd = p.startSec;
+      }
+      segStart = p.endSec;
+    }
+    const tailDur = (lastVoiced + 1) * hopSec - segStart;
+    if (tailDur > longestDur) {
+      longestDur = tailDur;
+      longestEnd = (lastVoiced + 1) * hopSec;
+    }
+    const atMs = Math.round(longestEnd * 1000);
+    pins.push({
+      id: "pin-rush-1",
+      kind: "rush",
+      glyph: "»",
+      tone: "warn",
+      clauseId: clauses.length ? clauses[clauses.length - 1].id : null,
+      atMs,
+      playStartMs: Math.max(0, atMs - 2000),
+      playEndMs: Math.min(Math.round(durationSec * 1000), atMs + 400),
+      label: "Ran " + Math.round(longestDur) + "s without a pause",
+      coaching: "Drop a clean 0.8s beat before your key point",
+      timeLabel: fmtPinTime(atMs)
+    });
+  } else if (reliable && durationSec >= 10.0 && intentionalPauses.length === 0 && clauses.length > 0) {
+    // Missing intentional pause before final close (cleanly measurable: >=10s take with 0 intentional >=0.8s pauses)
+    const lastClause = clauses[clauses.length - 1];
+    const atMs = lastClause.startMs;
+    pins.push({
+      id: "pin-pause-1",
+      kind: "missing-pause",
+      glyph: "‖",
+      tone: "warn",
+      clauseId: lastClause.id,
+      atMs,
+      playStartMs: Math.max(0, atMs - 2000),
+      playEndMs: Math.min(Math.round(durationSec * 1000), atMs + 400),
+      label: "No full beat before final phrase",
+      coaching: "Hold a 0.8s pause before landing your close",
+      timeLabel: fmtPinTime(atMs)
+    });
+  }
+
+  // Sort pins chronologically
+  pins.sort((a, b) => a.atMs - b.atMs);
+
+  // Primary 15s surgical close window: target the last flagged close clause, else the last valid clause, else final 15s
+  const totalMs = Math.round(durationSec * 1000);
+  const flaggedClauses = clauses.filter((c) => c.valid && (c.trailOffFlag || c.uptalkFlag));
+  const validClauses = clauses.filter((c) => c.valid);
+  const targetCloseClause = flaggedClauses.length
+    ? flaggedClauses[flaggedClauses.length - 1]
+    : validClauses.length
+    ? validClauses[validClauses.length - 1]
+    : null;
+  const closeWindow = targetCloseClause
+    ? {
+        clauseId: targetCloseClause.id,
+        startMs: targetCloseClause.closeWindow.startMs,
+        endMs: targetCloseClause.closeWindow.endMs,
+        durationMs: Math.max(0, targetCloseClause.closeWindow.endMs - targetCloseClause.closeWindow.startMs)
+      }
+    : {
+        clauseId: null,
+        startMs: Math.max(0, totalMs - 15000),
+        endMs: totalMs,
+        durationMs: Math.min(totalMs, 15000)
+      };
 
   const avgDropDb = clauseDropsDb.length
     ? clauseDropsDb.reduce((a, b) => a + b, 0) / clauseDropsDb.length
@@ -495,18 +703,18 @@ export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
   const trailingOff = reliable && trailingOffCount > 0;
   const uptalkCue = reliable && risingEndings > 0 && risingEndings >= fallingEndings;
 
-  // Pace zone classification (PRD: 135–155 target; <120 or >170 blocker)
+  // Pace zone classification (v4.0 calibrated: 125–150 full credit; <120 or >170 blocker)
   let paceZone = "in-range";
   if (!reliable) paceZone = "unreliable";
   else if (displayWpm < 120 || displayWpm > 170) paceZone = "blocker";
-  else if (displayWpm < 135 || displayWpm > 155) paceZone = "caution";
+  else if (displayWpm < 125 || displayWpm > 150) paceZone = "caution";
 
   // Suggested Speed & Pacing 1–5 score (only dimension with suggestion per Iris §5)
   let suggestedSpeedScore = null;
   if (reliable) {
     if (displayWpm < 120 || displayWpm > 170 || rushedStretch) suggestedSpeedScore = 2;
-    else if (displayWpm >= 135 && displayWpm <= 155 && intentionalPauses.length >= 1) suggestedSpeedScore = 5;
-    else if (displayWpm >= 130 && displayWpm <= 160) suggestedSpeedScore = 4;
+    else if (displayWpm >= 125 && displayWpm <= 150 && intentionalPauses.length >= 1) suggestedSpeedScore = 5;
+    else if (displayWpm >= 120 && displayWpm <= 160) suggestedSpeedScore = 4;
     else suggestedSpeedScore = 3;
   }
 
@@ -520,6 +728,23 @@ export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
       st: cleanF0[f] > 0 && medianF0 > 0 ? Number((12 * Math.log2(cleanF0[f] / medianF0)).toFixed(2)) : null
     });
   }
+
+  // 50ms amplitude envelope for v4 100px Annotated Waveform (800 samples per bin at 16 kHz)
+  const binMs = 50;
+  const binSamples = Math.round((sr * binMs) / 1000); // 800
+  const numBins = Math.max(1, Math.ceil(samples.length / binSamples));
+  const peaks = new Array(numBins);
+  for (let b = 0; b < numBins; b++) {
+    const bStart = b * binSamples;
+    const bEnd = Math.min(samples.length, bStart + binSamples);
+    let pk = 0;
+    for (let i = bStart; i < bEnd; i++) {
+      const a = Math.abs(samples[i]);
+      if (a > pk) pk = a;
+    }
+    peaks[b] = Number(pk.toFixed(3));
+  }
+  const waveformBins = { binMs, durationMs: totalMs, peaks };
 
   const analysisMs = (typeof performance !== "undefined" ? performance.now() : Date.now()) - t0;
 
@@ -564,6 +789,12 @@ export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
     trailingOffCount,
     trailingOff,
     tracePoints,
+    clausesVersion: 1,
+    clauseSplitRule,
+    clauses,
+    closeWindow,
+    pins,
+    waveformBins,
     analysisMs: Number(analysisMs.toFixed(2))
   };
 }
@@ -671,38 +902,42 @@ export function computeReadinessScore(metrics, { slot = "warmup" } = {}) {
   const rushedStretch = Boolean(metrics.rushedStretch);
   const pitchSt = Number(metrics.pitchSpreadSt) || 0;
 
-  // Component 1: Closes (30%)
+  // Component 1: Closes (30%) — ratio-based (100 * good / valid) so 1 slip among many clauses is proportional
   let closesScore = 100;
-  if (metrics.uptalkCue && metrics.trailingOff) {
-    closesScore = 0;
-  } else if (problemCloses === 0) {
+  if (problemCloses === 0) {
     closesScore = 100;
-  } else if (problemCloses === 1) {
-    closesScore = 50;
+  } else if (metrics.uptalkCue && metrics.trailingOff && fallingGood === 0) {
+    closesScore = 0;
   } else {
-    closesScore = Math.max(0, 50 - (problemCloses - 1) * 25);
+    closesScore = Math.round((100 * fallingGood) / Math.max(1, clauseCount));
   }
 
-  // Component 2: Pace (25%)
+  // Component 2: Pace (25%) — continuous linear ramp with 125–150 WPM full credit (Sage cold-read calibration)
   let paceScore = 0;
-  if (wpm >= 135 && wpm <= 155) paceScore = 100;
-  else if ((wpm >= 125 && wpm <= 134) || (wpm >= 156 && wpm <= 165)) paceScore = 75;
-  else if ((wpm >= 120 && wpm <= 124) || (wpm >= 166 && wpm <= 175)) paceScore = 50;
-  else paceScore = 0;
+  if (wpm >= 125 && wpm <= 150) {
+    paceScore = 100;
+  } else if (wpm < 125) {
+    paceScore = Math.round(Math.max(0, Math.min(100, ((wpm - 105) / 20) * 100)));
+  } else {
+    paceScore = Math.round(Math.max(0, Math.min(100, ((180 - wpm) / 30) * 100)));
+  }
 
-  // Component 3: Pauses (25%)
+  // Component 3: Pauses (25%) — deliberate pauses >= 0.8s (including >1.5s calm beats); rushedStretch kept separate
   let pausesScore = 0;
   if (rushedStretch || pauseCount === 0) pausesScore = 0;
   else if (intentionalPauses >= 2) pausesScore = 100;
   else if (intentionalPauses === 1) pausesScore = 75;
   else pausesScore = 50;
 
-  // Component 4: Pitch Range (20%)
+  // Component 4: Pitch Range (20%) — continuous linear ramp from 1.5 st (25) to 5.0 st (100)
   let rangeScore = 25;
-  if (pitchSt >= 5) rangeScore = 100;
-  else if (pitchSt >= 4) rangeScore = 75;
-  else if (pitchSt >= 3) rangeScore = 50;
-  else rangeScore = 25;
+  if (pitchSt >= 5.0) {
+    rangeScore = 100;
+  } else if (pitchSt <= 1.5) {
+    rangeScore = 25;
+  } else {
+    rangeScore = Math.round(25 + ((pitchSt - 1.5) / 3.5) * 75);
+  }
 
   const rawScore = Math.round(
     0.30 * closesScore +
@@ -721,19 +956,25 @@ export function computeReadinessScore(metrics, { slot = "warmup" } = {}) {
   const capped = capReasons.length > 0 && rawScore > 84;
   const score = capReasons.length > 0 ? Math.min(rawScore, 84) : rawScore;
 
-  // Plain-English tile copy & fix sentences (Iris Spec §5.4)
-  let paceCopy = "Commanding pace · " + wpm + " WPM";
+  // Plain-English tile copy & fix sentences (Sage Calm 120–129 / Steady 130–140 / Brisk 141–155)
+  let paceCopy = "Steady pace · " + wpm + " WPM";
   let paceFix = "";
-  if (wpm > 165) {
+  if (wpm >= 125 && wpm <= 129) {
+    paceCopy = "Calm pace · " + wpm + " WPM";
+  } else if (wpm >= 130 && wpm <= 140) {
+    paceCopy = "Steady pace · " + wpm + " WPM";
+  } else if (wpm >= 141 && wpm <= 150) {
+    paceCopy = "Brisk pace · " + wpm + " WPM";
+  } else if (wpm > 165) {
     paceCopy = "Rushed · " + wpm + " WPM — breathe at clauses";
     paceFix = "slow down and breathe at clauses";
-  } else if (wpm >= 156) {
+  } else if (wpm > 150) {
     paceCopy = "Slightly quick · " + wpm + " WPM — breathe at periods";
     paceFix = "slow slightly and breathe at periods";
-  } else if (wpm >= 120 && wpm <= 134) {
-    paceCopy = "Measured · " + wpm + " WPM — lift slightly";
-    paceFix = "lift pace slightly toward 145 WPM";
-  } else if (wpm < 120) {
+  } else if (wpm >= 120) {
+    paceCopy = "Calm · " + wpm + " WPM — lift slightly";
+    paceFix = "lift pace slightly toward 130 WPM";
+  } else {
     paceCopy = "Slow · " + wpm + " WPM — tighten pauses";
     paceFix = "tighten pauses and lift pace";
   }
@@ -878,7 +1119,9 @@ export class AutoStopDetector {
     minSpeechSec = 1.5,
     minReadFraction = 0.75,
     cancelVoiceSec = 0.12,
-    hardCapSec
+    hardCapSec,
+    floorWindowSec = 3.0,
+    maxRiseDbPerSec = 3.0
   } = {}) {
     this.mode = mode;
     this.silenceTriggerSec = silenceTriggerSec ?? (mode === "warmup" ? 1.8 : 2.5);
@@ -887,6 +1130,8 @@ export class AutoStopDetector {
     this.minElapsedSec = mode === "warmup" ? Math.max(minSpeechSec, expectedReadSec * minReadFraction) : minSpeechSec;
     this.cancelVoiceSec = cancelVoiceSec;
     this.hardCapSec = hardCapSec ?? (mode === "warmup" ? 120 : 180);
+    this.floorWindowSec = floorWindowSec;
+    this.maxRiseDbPerSec = maxRiseDbPerSec;
 
     this.reset();
   }
@@ -899,6 +1144,8 @@ export class AutoStopDetector {
     this.voicedStreakSec = 0;
     this.noiseFloorDb = -58;
     this.floorSamples = [];
+    this.recentFrames = []; // { t, db } rolling 3s window of non-zero frames
+    this.inVoice = false;
     this.state = "recording"; // recording | finishing | stopped
     this.stopped = false;
   }
@@ -918,17 +1165,45 @@ export class AutoStopDetector {
       return { state: "stopped", armed: true, remainingSec: 0, progress: 1, cancelled: false, reason: "hard-cap" };
     }
 
-    // Track adaptive noise floor from lower-energy frames
-    if (this.floorSamples.length < 25) {
-      this.floorSamples.push(db);
-      const sorted = [...this.floorSamples].sort((a, b) => a - b);
-      this.noiseFloorDb = sorted[Math.floor(sorted.length * 0.25)];
-    } else if (db < this.noiseFloorDb + 4) {
-      this.noiseFloorDb = this.noiseFloorDb * 0.94 + db * 0.06;
+    // Ignore exact-zero / muted frames (<= -90 dBFS) for noise-floor estimation
+    const isValidFrame = Number.isFinite(db) && db > -90;
+    if (isValidFrame) {
+      this.recentFrames.push({ t: this.elapsedSec, db });
+      const cutoff = this.elapsedSec - this.floorWindowSec;
+      while (this.recentFrames.length > 1 && this.recentFrames[0].t < cutoff) {
+        this.recentFrames.shift();
+      }
+
+      if (this.floorSamples.length < 15) {
+        this.floorSamples.push(db);
+        const sorted = [...this.floorSamples].sort((a, b) => a - b);
+        this.noiseFloorDb = sorted[Math.floor(sorted.length * 0.15)];
+      } else {
+        const sorted = this.recentFrames.map((x) => x.db).sort((a, b) => a - b);
+        const targetFloor = sorted[Math.floor(sorted.length * 0.15)];
+        if (targetFloor < this.noiseFloorDb) {
+          // Fall fast when room quiets down
+          this.noiseFloorDb = this.noiseFloorDb * 0.75 + targetFloor * 0.25;
+        } else if (targetFloor > this.noiseFloorDb) {
+          // Rise slowly (~3 dB/s) so rising HVAC/AGC noise floors never lock out silence detection
+          const maxStep = this.maxRiseDbPerSec * dt;
+          this.noiseFloorDb = Math.min(targetFloor, this.noiseFloorDb + maxStep);
+        }
+      }
     }
 
-    const voiceThresholdDb = Math.max(-48, Math.min(-18, this.noiseFloorDb + 6));
-    const isVoiced = db > voiceThresholdDb;
+    // Hysteresis thresholds: voice ON at floor + 8 dB (clamped [-48, -18]), voice OFF at floor + 4 dB (clamped [-52, -22])
+    const voiceOnDb = Math.max(-48, Math.min(-18, this.noiseFloorDb + 8));
+    const voiceOffDb = Math.max(-52, Math.min(-22, this.noiseFloorDb + 4));
+
+    if (!isValidFrame) {
+      this.inVoice = false;
+    } else if (!this.inVoice) {
+      if (db > voiceOnDb) this.inVoice = true;
+    } else {
+      if (db < voiceOffDb) this.inVoice = false;
+    }
+    const isVoiced = this.inVoice;
 
     let cancelled = false;
     if (isVoiced) {

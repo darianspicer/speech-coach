@@ -282,7 +282,7 @@ export const RUBRIC_DIMENSIONS = [
   {
     key: "speed",
     name: "Pace & Pauses",
-    targetNote: "135–155 WPM · clean 1s beats",
+    targetNote: "125–150 WPM · clean beats",
     autoSuggest: true
   },
   {
@@ -367,7 +367,8 @@ export function buildPassageHtml(passage) {
   const stressSet = new Set((passage.stressWords || []).map((s) => s.toLowerCase()));
   const downSentences = new Set(passage.downCloseSentences || []);
   let sentenceIdx = 0;
-  const parts = [];
+  const sentences = [];
+  let cur = [];
   for (let idx = 0; idx < words.length; idx++) {
     const w = words[idx];
     const isStress = stressSet.has(w.toLowerCase());
@@ -376,18 +377,23 @@ export function buildPassageHtml(passage) {
     const wordHtml = '<span class="' + cls + '" data-widx="' + idx + '">' + escapeHtmlLocal(w) + srSuffix + "</span>";
     if (/[.!?]["')\]]?$/.test(w)) {
       if (downSentences.has(sentenceIdx) && !w.endsWith("?")) {
-        parts.push('<span class="word-drop-group">' + wordHtml + DROP_CUE_HTML + "</span>");
+        cur.push('<span class="word-drop-group">' + wordHtml + DROP_CUE_HTML + "</span>");
       } else {
-        parts.push(wordHtml);
+        cur.push(wordHtml);
       }
+      sentences.push('<span class="passage-sentence">' + cur.join(" ") + "</span>");
+      cur = [];
       sentenceIdx++;
     } else if (/[,;:—]["')\]]?$/.test(w)) {
-      parts.push(wordHtml + '<span class="cue-beat" role="img" aria-label="beat"></span>');
+      cur.push(wordHtml + '<span class="cue-breath" aria-hidden="true">• •</span>');
     } else {
-      parts.push(wordHtml);
+      cur.push(wordHtml);
     }
   }
-  return parts.join(" ");
+  if (cur.length) {
+    sentences.push('<span class="passage-sentence">' + cur.join(" ") + "</span>");
+  }
+  return sentences.join("");
 }
 
 /** Passage pill label, e.g. "Random · #7/20 · Strategy". */

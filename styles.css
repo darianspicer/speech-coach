@@ -234,12 +234,14 @@ html, body {
   text-underline-offset: 3px;
 }
 
-.cue-beat-sample {
+.cue-breath-sample {
   display: inline-block;
-  width: 3px;
-  height: 14px;
-  border-radius: 1.5px;
-  background: var(--sc-text-primary);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--sc-text-secondary);
+  letter-spacing: 2px;
+  line-height: 1;
+  user-select: none;
 }
 
 .cue-drop-sample {
@@ -323,14 +325,23 @@ html, body {
   text-decoration-color: var(--sc-text-muted);
 }
 
-.cue-beat {
+.passage-sentence {
+  display: block;
+  margin-bottom: 10px;
+}
+
+.passage-sentence:last-child {
+  margin-bottom: 0;
+}
+
+.cue-breath {
   display: inline-block;
-  width: 3px;
-  height: 18px;
-  border-radius: 1.5px;
-  background: var(--sc-text-primary);
-  margin: 0 8px;
-  vertical-align: -3px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--sc-text-secondary);
+  letter-spacing: 2px;
+  margin: 0 6px;
+  vertical-align: 1px;
   user-select: none;
 }
 
@@ -366,12 +377,12 @@ html, body {
   font-weight: 600;
   text-decoration: none;
 }
-.cues-off .cue-beat,
+.cues-off .cue-breath,
 .cues-off .cue-drop,
 .cues-off .cue-key-items {
   visibility: hidden;
 }
-.cues-off .cue-beat,
+.cues-off .cue-breath,
 .cues-off .cue-drop {
   display: none;
 }
@@ -1267,15 +1278,7 @@ audio {
   justify-content: center;
 }
 
-.cue-beat-sample {
-  width: auto;
-  height: auto;
-  background: transparent;
-  color: var(--sc-text-primary);
-  font-weight: 700;
-  font-size: 15px;
-  line-height: 1;
-}
+/* cue-breath-sample uses shared 11px muted dot styling */
 
 .cue-drop-sample {
   padding: 0;
@@ -1530,4 +1533,894 @@ audio {
 .cue-key .cue-drop-sample {
   font-size: 18px;
   font-weight: 700;
+}
+
+/* ==========================================================================
+   Speech Coach v4.0 — Calibration Bar & 2-Tab Sheet, 100px Annotated Waveform,
+   15s Surgical Close Redo, and Compact Take 1 vs Take 2 Compare
+   Zero hardcoded hex colors; 100% var(--sc-*) tokens from tokens.css.
+   ========================================================================== */
+
+.calibration-bar {
+  flex: 0 0 auto;
+  height: 53px;
+  padding: 4px 16px;
+  background: var(--sc-bg-surface);
+  border-bottom: 1px solid var(--sc-border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.calibration-pill {
+  appearance: none;
+  width: 100%;
+  max-width: 640px;
+  min-height: 44px;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: var(--sc-radius-pill);
+  border: 1.5px solid var(--sc-text-secondary);
+  background: var(--sc-bg-surface);
+  color: var(--sc-text-primary);
+  font-family: var(--sc-font-body);
+  font-size: 13.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.calibration-pill:focus-visible {
+  outline: 2px solid var(--sc-focus);
+  outline-offset: 2px;
+}
+
+.calib-pill-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.calib-pill-caret {
+  flex: 0 0 auto;
+  color: var(--sc-text-secondary);
+  font-size: 13px;
+}
+
+.calib-flag {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--sc-radius-pill);
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.calib-flag-preview {
+  background: var(--sc-bg-surface);
+  color: var(--sc-text-secondary);
+  border: 1.5px dashed var(--sc-text-secondary);
+}
+
+.calib-flag-aging {
+  background: var(--sc-warn-soft);
+  color: var(--sc-warn);
+  border: 1.5px solid var(--sc-warn);
+}
+
+.prompt-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 2-Tab Calibration Sheet */
+.calib-scrim {
+  position: fixed;
+  inset: 0;
+  background: color-mix(in srgb, var(--sc-bg-inverse) 48%, transparent);
+  z-index: 90;
+}
+
+.calib-sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  max-height: calc(100dvh - 24px);
+  background: var(--sc-bg-surface);
+  border-top-left-radius: var(--sc-radius-lg);
+  border-top-right-radius: var(--sc-radius-lg);
+  border-top: 1px solid var(--sc-border-subtle);
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.calib-sheet-header {
+  flex: 0 0 auto;
+  padding: 12px 16px 8px;
+  border-bottom: 1px solid var(--sc-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.calib-sheet-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.calib-sheet-title {
+  margin: 0;
+  font-family: var(--sc-font-display);
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--sc-text-primary);
+}
+
+.calib-close-btn {
+  appearance: none;
+  min-width: 44px;
+  min-height: 44px;
+  border: 1px solid transparent;
+  border-radius: var(--sc-radius-sm);
+  background: var(--sc-bg-surface);
+  color: var(--sc-text-secondary);
+  font-size: 18px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.calib-honesty-copy {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--sc-text-secondary);
+}
+
+.calib-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  background: var(--sc-bg-sunken);
+  padding: 4px;
+  border-radius: var(--sc-radius-sm);
+}
+
+.calib-tab {
+  appearance: none;
+  min-height: 44px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--sc-radius-sm);
+  background: transparent;
+  color: var(--sc-text-secondary);
+  font-family: var(--sc-font-body);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.calib-tab[aria-selected="true"] {
+  background: var(--sc-bg-surface);
+  color: var(--sc-text-primary);
+  border-color: var(--sc-border-subtle);
+}
+
+.calib-sheet-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 10px 16px;
+}
+
+.calib-radio-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.calib-radio-row {
+  appearance: none;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1.5px solid var(--sc-border-subtle);
+  border-radius: var(--sc-radius-sm);
+  background: var(--sc-bg-surface);
+  color: var(--sc-text-primary);
+  font-family: var(--sc-font-body);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.calib-radio-row[aria-checked="true"] {
+  border: 2px solid var(--sc-accent);
+  background: var(--sc-accent-soft);
+}
+
+.calib-radio-row:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+  background: var(--sc-bg-sunken);
+}
+
+.calib-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.calib-row-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--sc-text-primary);
+}
+
+.calib-row-meta {
+  font-size: 12px;
+  color: var(--sc-text-secondary);
+}
+
+.calib-row-meta-aging {
+  color: var(--sc-warn);
+  font-weight: 600;
+}
+
+.calib-row-check {
+  flex: 0 0 auto;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--sc-accent);
+}
+
+.calib-freshness-footer {
+  margin: 10px 0 2px;
+  font-size: 12px;
+  color: var(--sc-text-secondary);
+}
+
+.calib-sheet-footer {
+  flex: 0 0 auto;
+  padding: 10px 16px max(12px, var(--sc-safe-bottom));
+  border-top: 1px solid var(--sc-border-subtle);
+  background: var(--sc-bg-surface);
+}
+
+/* v4 Compact Verdict + 100px Annotated Waveform */
+#drill-verdict .verdict-score-num {
+  font-size: 44px;
+}
+
+#drill-verdict {
+  gap: 6px;
+}
+
+.waveform-card {
+  position: relative;
+  height: 104px;
+  background: var(--sc-bg-canvas);
+  border: 1px solid var(--sc-border-subtle);
+  border-radius: var(--sc-radius-sm);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.waveform-canvas-wrap {
+  position: relative;
+  height: 60px;
+  width: 100%;
+  flex: 0 0 60px;
+}
+
+.waveform-canvas {
+  display: block;
+  width: 100%;
+  height: 60px;
+}
+
+.waveform-pin-rail {
+  position: relative;
+  height: 44px;
+  flex: 0 0 44px;
+  width: 100%;
+  background: var(--sc-bg-surface);
+  border-top: 1px solid var(--sc-border-subtle);
+}
+
+.waveform-pin-btn {
+  position: absolute;
+  top: 0;
+  width: 44px;
+  height: 44px;
+  transform: translateX(-50%);
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.waveform-pin-tag {
+  min-width: 26px;
+  height: 26px;
+  padding: 0 5px;
+  border-radius: var(--sc-radius-pill);
+  font-size: 13px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--sc-bg-surface);
+  border: 1.5px solid var(--sc-warn);
+  color: var(--sc-warn);
+}
+
+.waveform-pin-btn[data-tone="block"] .waveform-pin-tag {
+  border-color: var(--sc-block);
+  color: var(--sc-block);
+}
+
+.waveform-pin-btn[aria-pressed="true"] .waveform-pin-tag {
+  background: var(--sc-warn);
+  color: var(--sc-text-on-accent);
+  box-shadow: 0 0 0 2px var(--sc-text-primary);
+}
+
+.waveform-pin-btn[data-tone="block"][aria-pressed="true"] .waveform-pin-tag {
+  background: var(--sc-block);
+  color: var(--sc-text-on-accent);
+  box-shadow: 0 0 0 2px var(--sc-text-primary);
+}
+
+.waveform-callout-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.pin-stepper-btn {
+  appearance: none;
+  flex: 0 0 44px;
+  min-width: 44px;
+  min-height: 44px;
+  border: 1.5px solid var(--sc-text-secondary);
+  border-radius: var(--sc-radius-sm);
+  background: var(--sc-bg-surface);
+  color: var(--sc-text-primary);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.waveform-callout {
+  flex: 1 1 auto;
+  min-height: 44px;
+  padding: 6px 10px;
+  border-radius: var(--sc-radius-sm);
+  background: var(--sc-bg-sunken);
+  color: var(--sc-text-primary);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.28;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.waveform-callout-clean {
+  background: var(--sc-ok-soft);
+  color: var(--sc-ok);
+}
+
+.waveform-callout-sub {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--sc-text-secondary);
+}
+
+/* Trio Dock on Flagged Verdict */
+.cta-trio {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr 1fr;
+  gap: 6px;
+}
+
+.cta-trio .btn-cta,
+.cta-trio .btn-cta-secondary {
+  min-height: 52px;
+  padding: 0 8px;
+  font-size: 13.5px;
+  white-space: nowrap;
+}
+
+/* 15s Surgical Close Redo */
+.redo-card {
+  gap: 10px;
+}
+
+.redo-kicker {
+  font-size: 12.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--sc-accent);
+}
+
+.redo-cue {
+  margin: 0;
+  font-family: var(--sc-font-display);
+  font-size: var(--sc-text-stage-mobile);
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--sc-text-primary);
+}
+
+.redo-drop-cue {
+  color: var(--sc-accent);
+  font-weight: 700;
+}
+
+.redo-ring-wrap {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.redo-ring-svg {
+  width: 72px;
+  height: 72px;
+  flex: 0 0 72px;
+}
+
+.redo-ring-track {
+  fill: none;
+  stroke: var(--sc-meter-gap);
+  stroke-width: 6;
+}
+
+.redo-ring-progress {
+  fill: none;
+  stroke: var(--sc-accent);
+  stroke-width: 6;
+  stroke-linecap: round;
+  transform: rotate(-90deg);
+  transform-origin: 36px 36px;
+}
+
+.redo-ring-num {
+  font-family: var(--sc-font-mono);
+  font-size: 20px;
+  font-weight: 700;
+  fill: var(--sc-text-primary);
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+.redo-meta {
+  margin: 0;
+  font-size: 13px;
+  color: var(--sc-text-secondary);
+  line-height: 1.35;
+}
+
+.redo-delta-card {
+  padding: 10px 12px;
+  border-radius: var(--sc-radius-sm);
+  background: var(--sc-bg-canvas);
+  border: 1px solid var(--sc-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.redo-delta-line {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--sc-text-primary);
+}
+
+.redo-delta-ok {
+  color: var(--sc-ok);
+}
+
+.redo-delta-warn {
+  color: var(--sc-warn);
+}
+
+.redo-delta-sub {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--sc-text-secondary);
+}
+
+.redo-replay-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+/* Compact A/B Compare */
+.compare-card {
+  gap: 4px;
+}
+
+.compare-seg {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 2px;
+  border-radius: var(--sc-radius-sm);
+  background: var(--sc-bg-sunken);
+}
+
+.compare-seg-btn {
+  appearance: none;
+  min-height: 44px;
+  border: 1px solid transparent;
+  border-radius: var(--sc-radius-sm);
+  background: transparent;
+  color: var(--sc-text-secondary);
+  font-family: var(--sc-font-body);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.compare-seg-btn[aria-pressed="true"] {
+  background: var(--sc-bg-surface);
+  color: var(--sc-text-primary);
+  border-color: var(--sc-border-subtle);
+}
+
+.compare-row {
+  appearance: none;
+  width: 100%;
+  min-height: 46px;
+  height: 46px;
+  padding: 4px 10px;
+  border: 1.5px solid var(--sc-border-subtle);
+  border-radius: var(--sc-radius-sm);
+  background: var(--sc-bg-surface);
+  color: var(--sc-text-primary);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.compare-row[aria-pressed="true"] {
+  border: 2px solid var(--sc-accent);
+  background: var(--sc-accent-soft);
+}
+
+.compare-row-name {
+  flex: 0 0 88px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--sc-text-primary);
+}
+
+.compare-mini-canvas {
+  flex: 1 1 auto;
+  height: 32px;
+  min-width: 0;
+}
+
+.compare-row-score {
+  flex: 0 0 auto;
+  font-family: var(--sc-font-mono);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--sc-text-primary);
+}
+
+.compare-play-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.compare-summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.compare-delta-text {
+  font-family: var(--sc-font-mono);
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--sc-text-primary);
+}
+
+.compare-diff-text {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sc-text-secondary);
+}
+
+/* Rubric self-check inside Acoustic details */
+.rubric-selfcheck-list {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--sc-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rubric-selfcheck-item {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--sc-text-primary);
+  cursor: pointer;
+}
+
+.rubric-selfcheck-item input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  flex: 0 0 20px;
+}
+
+/* Desktop >= 720px refinements (Iris UX Spec §5.5) */
+@media (min-width: 720px) {
+  .calibration-bar {
+    justify-content: center;
+  }
+}
+
+/* ==========================================================================
+   v4.0 Consolidated Fix: ? Cues Button, Bottom Sheet & Compact 390x600+safe34 Compare
+   ========================================================================== */
+.passage-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.btn-cues-help {
+  appearance: none;
+  min-width: 44px;
+  min-height: 44px;
+  height: 44px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+}
+
+.cues-help-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--sc-radius-pill);
+  border: 1.5px solid var(--sc-text-secondary);
+  background: var(--sc-bg-surface);
+  color: var(--sc-text-primary);
+  font-family: var(--sc-font-body);
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.btn-cues-help:focus-visible .cues-help-pill {
+  outline: 2px solid var(--sc-accent);
+  outline-offset: 2px;
+}
+
+.cues-unseen-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--sc-radius-pill);
+  background: var(--sc-accent);
+  display: inline-block;
+  flex: 0 0 6px;
+}
+
+.cues-unseen-dot.hidden {
+  display: none;
+}
+
+.cues-sheet-subtitle {
+  margin: 4px 0 0;
+  font-size: 13.5px;
+  color: var(--sc-text-secondary);
+  line-height: 1.35;
+}
+
+.cues-sheet-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cues-row {
+  padding: 12px;
+  border: 1px solid var(--sc-border-subtle);
+  border-radius: var(--sc-radius-md);
+  background: var(--sc-bg-sunken);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cues-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.cues-row-badge {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--sc-text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.cues-row-script {
+  margin: 0;
+  font-family: var(--sc-font-display);
+  font-size: 15.5px;
+  font-weight: 600;
+  color: var(--sc-text-primary);
+  line-height: 1.35;
+}
+
+.cues-row-coach {
+  margin: 0;
+  font-size: 13px;
+  color: var(--sc-text-secondary);
+  line-height: 1.35;
+}
+
+.cues-ab-btns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.cues-play-btn {
+  min-height: 44px;
+  font-weight: 700;
+}
+
+.cues-got-it-btn {
+  min-height: 48px;
+}
+
+/* Calibration pill disabled state during recording */
+.calibration-pill[aria-disabled="true"] {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+/* Sev 3 Gate 3 fix: reclaim >= 30px vertically on short mobile viewports (390x600 + 34px iOS safe-area) */
+@media (max-height: 640px) {
+  #drill-stage.is-verdict {
+    padding-top: 2px;
+    padding-bottom: 2px;
+  }
+
+  #drill-stage.is-verdict .teleprompter-inner {
+    padding-top: 2px;
+    padding-bottom: 2px;
+  }
+
+  .compare-card {
+    gap: 2px;
+    padding: 8px 10px;
+  }
+
+  .compare-card .verdict-details {
+    margin-top: 0;
+  }
+
+  .compare-card .verdict-details summary {
+    min-height: 44px;
+    padding: 0 4px;
+  }
+
+  #panel-drill .thumb-dock .dock-inner {
+    padding-top: 6px;
+    gap: 4px;
+  }
+
+  #panel-drill .thumb-dock .dock-controls {
+    min-height: 30px;
+  }
+
+  .compare-seg {
+    padding: 1px;
+    gap: 3px;
+  }
+
+  .compare-seg-btn {
+    min-height: 44px;
+    height: 44px;
+    padding: 0 8px;
+  }
+
+  .compare-row {
+    min-height: 44px;
+    height: 44px;
+    padding: 2px 10px;
+    gap: 8px;
+  }
+
+  .compare-mini-canvas {
+    height: 24px;
+  }
+
+  .compare-play-row {
+    gap: 6px;
+  }
+
+  .compare-play-row .btn-secondary {
+    min-height: 44px;
+    height: 44px;
+    padding: 0 8px;
+    font-size: 13px;
+  }
+
+  .compare-summary {
+    gap: 4px;
+    line-height: 1.2;
+  }
+
+  .compare-delta-text {
+    font-size: 13.5px;
+  }
+
+  .compare-diff-text {
+    font-size: 12.5px;
+  }
 }

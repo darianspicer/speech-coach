@@ -1,0 +1,84 @@
+{
+  "schema_version": "4.0",
+  "default_pack_id": "general__product_sense",
+  "packs": [
+    {
+      "pack_id": "general__product_sense",
+      "file": "general__product_sense.json",
+      "company_id": "general",
+      "company_name": "General Senior–VP PM",
+      "family": "cross_family",
+      "interview_track_id": "product_sense",
+      "interview_track_name": "Product Sense",
+      "status": "verified",
+      "last_verified": "2026-12-19",
+      "ttl_days": 90,
+      "next_review_due": "2027-03-19"
+    },
+    {
+      "pack_id": "meta__product_sense",
+      "file": "meta__product_sense.json",
+      "company_id": "meta",
+      "company_name": "Meta",
+      "family": "big_tech_cloud",
+      "interview_track_id": "product_sense",
+      "interview_track_name": "Product Sense",
+      "status": "preview",
+      "last_verified": "2026-12-19",
+      "ttl_days": 90,
+      "next_review_due": "2027-03-19"
+    },
+    {
+      "pack_id": "openai__ai_product_sense",
+      "file": "openai__ai_product_sense.json",
+      "company_id": "openai",
+      "company_name": "OpenAI",
+      "family": "frontier_ai_labs",
+      "interview_track_id": "ai_product_sense",
+      "interview_track_name": "AI Product Sense + Live Build (framing)",
+      "status": "preview",
+      "last_verified": "2026-12-19",
+      "ttl_days": 90,
+      "next_review_due": "2027-03-19"
+    },
+    {
+      "pack_id": "anthropic__written_proposal_defense",
+      "file": "anthropic__written_proposal_defense.json",
+      "company_id": "anthropic",
+      "company_name": "Anthropic",
+      "family": "frontier_ai_labs",
+      "interview_track_id": "written_proposal_defense",
+      "interview_track_name": "Written proposal + spoken defense",
+      "status": "preview",
+      "last_verified": "2026-12-19",
+      "ttl_days": 90,
+      "next_review_due": "2027-03-19"
+    },
+    {
+      "pack_id": "google__product_sense",
+      "file": "google__product_sense.json",
+      "company_id": "google",
+      "company_name": "Google",
+      "family": "big_tech_cloud",
+      "interview_track_id": "product_sense",
+      "interview_track_name": "Product Sense",
+      "status": "preview",
+      "last_verified": "2026-12-19",
+      "ttl_days": 90,
+      "next_review_due": "2027-03-19"
+    },
+    {
+      "pack_id": "amazon_aws__leadership_bar_raiser",
+      "file": "amazon_aws__leadership_bar_raiser.json",
+      "company_id": "amazon_aws",
+      "company_name": "Amazon / AWS",
+      "family": "big_tech_cloud",
+      "interview_track_id": "leadership_bar_raiser",
+      "interview_track_name": "Leadership Principles & Bar-Raiser",
+      "status": "preview",
+      "last_verified": "2026-12-19",
+      "ttl_days": 90,
+      "next_review_due": "2027-03-19"
+    }
+  ]
+}

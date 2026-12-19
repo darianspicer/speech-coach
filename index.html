@@ -42,17 +42,22 @@
       <!-- v3.1: cue key + passage bar are NON-scrolling flex siblings ABOVE the scrollable stage (line 1 never clipped) -->
       <div id="warmup-chrome" class="warmup-chrome">
         <div id="cue-key" class="cue-key">
-          <div class="cue-key-items" aria-label="Cue key: bold means stress, vertical bar means beat, down arrow means land low">
+          <div class="cue-key-items" aria-label="Cue key: bold means stress, double dot means brief breath, down arrow means land low">
             <span class="cue-key-item"><strong class="key-stress">Bold</strong> = stress</span>
             <span class="cue-key-sep" aria-hidden="true">·</span>
-            <span class="cue-key-item"><span class="cue-beat-sample" aria-hidden="true">|</span> = beat</span>
+            <span class="cue-key-item"><span class="cue-breath-sample" aria-hidden="true">• •</span> = brief breath</span>
             <span class="cue-key-sep" aria-hidden="true">·</span>
             <span class="cue-key-item"><span class="cue-drop-sample" aria-hidden="true">↓</span> = land low</span>
           </div>
         </div>
         <div id="passage-bar" class="passage-bar">
           <span id="passage-pill" class="passage-pill" aria-live="polite">Random · #1/20</span>
-          <button id="btn-shuffle" class="btn-shuffle" type="button" aria-label="Shuffle: show a new random warm-up passage">Shuffle</button>
+          <div class="passage-bar-actions">
+            <button id="btn-warmup-cues-help" class="btn-cues-help" type="button" aria-haspopup="dialog" aria-label="Hear the difference: 20-second cue examples">
+              <span class="cues-help-pill">? Cues<span class="cues-unseen-dot" aria-hidden="true"></span></span>
+            </button>
+            <button id="btn-shuffle" class="btn-shuffle" type="button" aria-label="Shuffle: show a new random warm-up passage">Shuffle</button>
+          </div>
         </div>
         <div id="benchmark-banner" class="benchmark-banner hidden" role="status">
           <span>Fixed Weekly Benchmark — tap Random to resume sight-reading</span>
@@ -88,8 +93,8 @@
           <!-- Ready Controls -->
           <div id="warmup-controls-ready" class="dock-controls">
             <div class="pace-pills" role="group" aria-label="Pace WPM">
-              <button class="pace-btn" type="button" data-wpm="130" aria-pressed="false">130</button>
-              <button class="pace-btn" type="button" data-wpm="140" aria-pressed="true">140</button>
+              <button class="pace-btn" type="button" data-wpm="130" aria-pressed="true">130</button>
+              <button class="pace-btn" type="button" data-wpm="140" aria-pressed="false">140</button>
               <button class="pace-btn" type="button" data-wpm="155" aria-pressed="false">155</button>
             </div>
             <button id="btn-cues" class="cue-toggle" type="button" aria-pressed="true">Cues</button>
@@ -121,14 +126,29 @@
       </div>
     </section>
 
-    <!-- MODE 2: CORE DRILL (3-zone 100dvh prompt stage -> in-place Verdict) -->
+    <!-- MODE 2: CORE DRILL (3-zone 100dvh prompt stage -> Annotated Waveform Verdict / Redo / Compare) -->
     <section id="panel-drill" class="stage-panel hidden" role="tabpanel" aria-labelledby="tab-drill">
+      <!-- v4.0: 53px calibration bar (non-scrolling flex sibling above stage; Ready & Recording ONLY) -->
+      <div id="drill-calib-bar" class="calibration-bar">
+        <button id="btn-calib-pill" class="calibration-pill" type="button" aria-haspopup="dialog" aria-expanded="false">
+          <span id="calib-pill-label" class="calib-pill-label">Product Sense · General (Proxy)</span>
+          <span id="calib-pill-flag" class="calib-flag hidden"></span>
+          <span class="calib-pill-caret" aria-hidden="true">▾</span>
+        </button>
+      </div>
+
       <div id="drill-stage" class="teleprompter-stage">
         <div class="teleprompter-inner">
           <div id="drill-prompt-wrap">
             <div class="prompt-head">
               <span id="drill-category" class="prompt-kicker"></span>
-              <button id="btn-edit-prompt" class="btn-ghost" type="button">Edit</button>
+              <div class="prompt-head-actions">
+                <button id="btn-drill-cues-help" class="btn-cues-help" type="button" aria-haspopup="dialog" aria-label="Hear the difference: 20-second cue examples">
+                  <span class="cues-help-pill">? Cues<span class="cues-unseen-dot" aria-hidden="true"></span></span>
+                </button>
+                <button id="btn-next-prompt" class="btn-ghost" type="button" aria-label="Next synthesized prompt">Next</button>
+                <button id="btn-edit-prompt" class="btn-ghost" type="button">Edit</button>
+              </div>
             </div>
             <p id="drill-prompt-display" class="prompt-text"></p>
             <div id="drill-prompt-editor" class="prompt-editor hidden">
@@ -139,6 +159,8 @@
           </div>
 
           <div id="drill-verdict" class="verdict-card hidden" aria-label="Drill performance verdict"></div>
+          <div id="drill-redo" class="verdict-card redo-card hidden" aria-label="15-second surgical close redo"></div>
+          <div id="drill-compare" class="verdict-card compare-card hidden" aria-label="Take 1 versus Take 2 comparison"></div>
         </div>
       </div>
 
@@ -158,6 +180,11 @@
           <div id="drill-cta-pair" class="cta-pair hidden">
             <button id="btn-drill-left" class="btn-cta" type="button">Retake Take 1</button>
             <button id="btn-drill-right" class="btn-cta-secondary" type="button">Record Take 2 →</button>
+          </div>
+          <div id="drill-cta-trio" class="cta-trio hidden">
+            <button id="btn-drill-trio-a" class="btn-cta" type="button">Redo Close (15s)</button>
+            <button id="btn-drill-trio-b" class="btn-cta-secondary" type="button">Full Retake</button>
+            <button id="btn-drill-trio-c" class="btn-cta-secondary" type="button">Take 2 →</button>
           </div>
         </div>
       </div>
@@ -244,6 +271,87 @@
         </section>
       </div>
     </section>
+  </div>
+
+  <!-- v4.0: 2-Tab Interview Calibration Sheet -->
+  <div id="calib-scrim" class="calib-scrim hidden" aria-hidden="true"></div>
+  <div id="calib-sheet" class="calib-sheet hidden" role="dialog" aria-modal="true" aria-labelledby="calib-sheet-title">
+    <div class="calib-sheet-header">
+      <div class="calib-sheet-title-row">
+        <h2 id="calib-sheet-title" class="calib-sheet-title">Interview calibration</h2>
+        <button id="btn-calib-close" class="calib-close-btn" type="button" aria-label="Close calibration">✕</button>
+      </div>
+      <p id="calib-honesty-copy" class="calib-honesty-copy">Public-Signal Rubric Proxy — independent prep calibrated to publicly discussed interview styles, not affiliated with or endorsed by any company. Not an official score.</p>
+      <div class="calib-tabs" role="tablist" aria-label="Calibration tabs">
+        <button id="calib-tab-track" class="calib-tab" role="tab" aria-selected="true" aria-controls="calib-panel-track" type="button">Track · Product Sense</button>
+        <button id="calib-tab-company" class="calib-tab" role="tab" aria-selected="false" aria-controls="calib-panel-company" type="button">Company · General</button>
+      </div>
+    </div>
+    <div class="calib-sheet-body">
+      <div id="calib-panel-track" class="calib-tab-panel" role="tabpanel" aria-labelledby="calib-tab-track">
+        <div id="calib-track-list" class="calib-radio-list" role="radiogroup" aria-label="Interview track"></div>
+      </div>
+      <div id="calib-panel-company" class="calib-tab-panel hidden" role="tabpanel" aria-labelledby="calib-tab-company">
+        <div id="calib-company-list" class="calib-radio-list" role="radiogroup" aria-label="Company calibration"></div>
+        <p id="calib-freshness-footer" class="calib-freshness-footer">Last verified Dec 19, 2026 · refresh due after 90 days.</p>
+      </div>
+    </div>
+    <div class="calib-sheet-footer">
+      <button id="btn-calib-apply" class="btn-cta" type="button">Use this calibration</button>
+    </div>
+  </div>
+
+
+  <!-- v4.0: 20-Second "Hear the Difference" Cue Onboarding Sheet -->
+  <div id="cues-scrim" class="calib-scrim hidden" aria-hidden="true"></div>
+  <div id="cues-sheet" class="calib-sheet cues-sheet hidden" role="dialog" aria-modal="true" aria-labelledby="cues-sheet-title">
+    <div class="calib-sheet-header">
+      <div class="calib-sheet-title-row">
+        <h2 id="cues-sheet-title" class="calib-sheet-title">Hear the Difference — 20s</h2>
+        <button id="btn-cues-close" class="calib-close-btn" type="button" aria-label="Close cue examples">✕</button>
+      </div>
+      <p class="cues-sheet-subtitle">Tap each pair to hear what the script cues sound like.</p>
+    </div>
+    <div class="calib-sheet-body cues-sheet-body">
+      <div class="cues-row">
+        <div class="cues-row-head">
+          <span class="cues-row-badge"><strong class="key-stress">Bold</strong> = Word Stress</span>
+        </div>
+        <p class="cues-row-script">“We <strong>cut</strong> the stalled product bet.”</p>
+        <p class="cues-row-coach">Bold = punch this one word. Don't pause.</p>
+        <div class="cues-ab-btns">
+          <button class="btn-secondary cues-play-btn" type="button" data-cue-clip="stress-flat" data-play-tag="cue:stress-flat" data-label="▶ Flat">▶ Flat</button>
+          <button class="btn-secondary cues-play-btn" type="button" data-cue-clip="stress-hit" data-play-tag="cue:stress-hit" data-label="▶ Stressed">▶ Stressed</button>
+        </div>
+      </div>
+
+      <div class="cues-row">
+        <div class="cues-row-head">
+          <span class="cues-row-badge"><span class="cue-drop-sample" aria-hidden="true">↓</span> = Drop at the Period</span>
+        </div>
+        <p class="cues-row-script">“The board approved the new pricing.”</p>
+        <p class="cues-row-coach">↓ = step your voice down at the end.</p>
+        <div class="cues-ab-btns">
+          <button class="btn-secondary cues-play-btn" type="button" data-cue-clip="drop-uptalk" data-play-tag="cue:drop-uptalk" data-label="▶ Uptalk ↗">▶ Uptalk ↗</button>
+          <button class="btn-secondary cues-play-btn" type="button" data-cue-clip="drop-low" data-play-tag="cue:drop-low" data-label="▶ Drop ↓">▶ Drop ↓</button>
+        </div>
+      </div>
+
+      <div class="cues-row">
+        <div class="cues-row-head">
+          <span class="cues-row-badge"><span class="cue-breath-sample" aria-hidden="true">• •</span> / Line Break = Brief Breath</span>
+        </div>
+        <p class="cues-row-script">“We cut the bet. <span class="cue-breath" aria-hidden="true">• •</span> Now we focus on growth.”</p>
+        <p class="cues-row-coach">Pause for one quiet beat before the next thought.</p>
+        <div class="cues-ab-btns">
+          <button class="btn-secondary cues-play-btn" type="button" data-cue-clip="breath-rushed" data-play-tag="cue:breath-rushed" data-label="▶ Rushed">▶ Rushed</button>
+          <button class="btn-secondary cues-play-btn" type="button" data-cue-clip="breath-paced" data-play-tag="cue:breath-paced" data-label="▶ Paced">▶ Paced</button>
+        </div>
+      </div>
+    </div>
+    <div class="calib-sheet-footer">
+      <button id="btn-cues-got-it" class="btn-cta cues-got-it-btn" type="button">Got it</button>
+    </div>
   </div>
 
   <script type="module" src="./app.js"></script>

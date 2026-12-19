@@ -2,16 +2,17 @@
 // Stores: takes, sessions, watchlist, meta (passageHistory, benchmarkHistory, dailyProgress). Zero network calls.
 
 const DB_NAME = "speech-coach-db";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
+const MAX_WAV_SESSIONS = 10;
 const MAX_AUDIO_SESSIONS = 30;
 const PREF_KEY = "speech-coach-prefs-v1";
 const LAST_SHOWN_KEY = "speech-coach-last-shown-passage";
 const PASSAGE_HISTORY_RETENTION_MS = 60 * 24 * 60 * 60 * 1000;
 
-// v3.1 prefs schema: default pacer slowed from 155 -> 140 WPM; options 130 / 140 / 155.
-export const PREFS_VERSION = "3.1";
+// v4.1 prefs schema: default pacer calibrated from 140 -> 130 WPM (Sage cold-read research); options 130 / 140 / 155.
+export const PREFS_VERSION = "4.1";
 export const PACER_WPM_OPTIONS = [130, 140, 155];
-export const DEFAULT_PACER_WPM = 140;
+export const DEFAULT_PACER_WPM = 130;
 
 export const DEFAULT_PREFS = {
   prefsVersion: PREFS_VERSION,
@@ -19,24 +20,26 @@ export const DEFAULT_PREFS = {
   lastMode: "warmup",
   transcriptOptIn: false,
   autoStop: true,
-  cuesOn: true
+  cuesOn: true,
+  packId: "general__product_sense"
 };
 
 /**
  * Normalizes a stored pacer speed to a valid option for the current schema.
- * - Non-finite / non-numeric / unknown values -> 140.
- * - Pre-v3.1 prefs: the old default 155 (and old 170 / 135) migrate to 140; an explicit old 140 stays 140.
- * - v3.1 prefs: 130 / 140 / 155 kept as chosen.
+ * - Non-finite / non-numeric / unknown values -> 130.
+ * - Pre-v4.1 prefs (v3.1/v4.0 default 140, or pre-v3.1 155/170/135) migrate to 130; explicit 155 on v3.1/v4.0 stays 155.
+ * - v4.1 prefs: 130 / 140 / 155 kept as chosen.
  */
 export function normalizePacerWpm(value, prefsVersion) {
   const n = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
-  const migrated = prefsVersion === PREFS_VERSION;
   if (typeof n !== "number" || !Number.isFinite(n)) return DEFAULT_PACER_WPM;
-  if (!migrated) {
-    if (n === 140) return 140;
-    return DEFAULT_PACER_WPM; // old default 155, old 170, old 135, anything else
+  if (prefsVersion === PREFS_VERSION) {
+    return PACER_WPM_OPTIONS.includes(n) ? n : DEFAULT_PACER_WPM;
   }
-  return PACER_WPM_OPTIONS.includes(n) ? n : DEFAULT_PACER_WPM;
+  if ((prefsVersion === "3.1" || prefsVersion === "4.0") && n === 155) {
+    return 155;
+  }
+  return DEFAULT_PACER_WPM; // migrate old default 140 (or pre-v3.1 155/170/135) -> 130
 }
 
 export function loadPrefs() {
@@ -51,7 +54,8 @@ export function loadPrefs() {
       lastMode: ["warmup", "drill", "scorecard"].includes(parsed.lastMode) ? parsed.lastMode : "warmup",
       transcriptOptIn: Boolean(parsed.transcriptOptIn),
       autoStop: typeof parsed.autoStop === "boolean" ? parsed.autoStop : true,
-      cuesOn: typeof parsed.cuesOn === "boolean" ? parsed.cuesOn : true
+      cuesOn: typeof parsed.cuesOn === "boolean" ? parsed.cuesOn : true,
+      packId: typeof parsed.packId === "string" && parsed.packId.trim() ? parsed.packId.trim() : "general__product_sense"
     };
     if (parsed.prefsVersion !== PREFS_VERSION) {
       // Persist the migration once so the calmer 140 default sticks.
@@ -295,15 +299,19 @@ class LocalStore {
     return progress;
   }
 
-  async enforceAudioRingBuffer(maxSessions = MAX_AUDIO_SESSIONS) {
+  async enforceAudioRingBuffer(maxSessions = MAX_AUDIO_SESSIONS, maxWavSessions = MAX_WAV_SESSIONS) {
     const sessions = await this.listSessions();
-    if (sessions.length <= maxSessions) return 0;
+    if (sessions.length <= maxWavSessions) return 0;
+    const oldWavIds = new Set(sessions.slice(maxWavSessions).map((s) => s.id));
     const oldSessionIds = new Set(sessions.slice(maxSessions).map((s) => s.id));
     const takes = await this.getAll("takes");
     let cleared = 0;
     for (const t of takes) {
-      if (oldSessionIds.has(t.sessionId) && t.blob) {
-        await this.put("takes", { ...t, blob: null, bytes: 0, audioCleared: true });
+      if (oldSessionIds.has(t.sessionId) && (t.blob || t.wavBlob)) {
+        await this.put("takes", { ...t, blob: null, wavBlob: null, bytes: 0, audioCleared: true });
+        cleared++;
+      } else if (oldWavIds.has(t.sessionId) && t.wavBlob) {
+        await this.put("takes", { ...t, wavBlob: null });
         cleared++;
       }
     }
@@ -318,7 +326,11 @@ class LocalStore {
       this.getPassageHistory(),
       this.getBenchmarkHistory()
     ]);
-    const takeMeta = takes.map(({ blob, ...rest }) => ({ ...rest, hasAudioBlob: Boolean(blob) }));
+    const takeMeta = takes.map(({ blob, wavBlob, ...rest }) => ({
+      ...rest,
+      hasAudioBlob: Boolean(blob),
+      hasWavBlob: Boolean(wavBlob)
+    }));
     const payload = {
       app: "speech-coach",
       schemaVersion: 1,

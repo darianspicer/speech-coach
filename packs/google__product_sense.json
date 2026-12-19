@@ -1,0 +1,124 @@
+{
+  "schema_version": "4.0",
+  "pack_id": "google__product_sense",
+  "pack_version": "1.0.0",
+  "company": {
+    "id": "google",
+    "display_name": "Google",
+    "family": "big_tech_cloud",
+    "disclaimer": "Public-Signal Rubric Proxy — independent prep calibrated to publicly discussed interview styles, not affiliated with or endorsed by Google. Not an official score."
+  },
+  "interview_track": {
+    "id": "product_sense",
+    "display_name": "Product Sense"
+  },
+  "status": "preview",
+  "last_verified": "2026-12-19",
+  "ttl_days": 90,
+  "next_review_due": "2027-03-19",
+  "verified_by": "Sage",
+  "sources": [
+    {
+      "title": "IGotAnOffer Google PM Interview",
+      "url": "https://igotanoffer.com/blogs/product-manager/google-product-manager-interview",
+      "published": "2026-12-10",
+      "accessed": "2026-12-19"
+    },
+    {
+      "title": "Aakash Gupta Google PM Process",
+      "url": "https://www.aakashg.com/google-pm-interview-process/",
+      "published": "2026-11-21",
+      "accessed": "2026-12-19"
+    },
+    {
+      "title": "Aced Gemini PM Guide",
+      "url": "https://www.aced.io/guides/gemini-product-manager-interview",
+      "published": "2026-11-15",
+      "accessed": "2026-12-19"
+    }
+  ],
+  "criteria": [
+    {
+      "id": "ambiguity_structure",
+      "name": "Ambiguity & Strategic Altitude",
+      "layer": "rubric_self_check",
+      "weight": 0.25,
+      "strong_signal": "Clarifies ambiguity, introduces flexible structure, stays at executive altitude",
+      "ding_signal": "Starts like a CEO then drops into tactical L5 detail",
+      "self_check": "Did I state assumptions up front and hold strategic altitude?",
+      "evidence": {
+        "status": "Verified",
+        "source": "IGotAnOffer Dec 10, 2026; Aakash Gupta Nov 21, 2026",
+        "verified_on": "2026-12-19"
+      }
+    },
+    {
+      "id": "vision_segment",
+      "name": "Precise Segment & 2–3 Year Vision",
+      "layer": "rubric_self_check",
+      "weight": 0.25,
+      "strong_signal": "Picks a precise segment, shows v1 and 2–3 year direction tied to Google ecosystem",
+      "ding_signal": "Broad user group with no v1 commitment",
+      "self_check": "Did I connect v1 to a 2–3 year direction and commit to a position?",
+      "evidence": {
+        "status": "Verified",
+        "source": "Prepfully Feb 2026; IGotAnOffer Dec 10, 2026",
+        "verified_on": "2026-12-19"
+      }
+    },
+    {
+      "id": "metric_justification",
+      "name": "Metric Choice & Limitations",
+      "layer": "rubric_self_check",
+      "weight": 0.3,
+      "strong_signal": "Picks best metric for company goal and explicitly states its limitations and rollback bar",
+      "ding_signal": "Lists metrics without picking one or naming limits",
+      "self_check": "Did I pick one metric and name its limitations?",
+      "evidence": {
+        "status": "Gap",
+        "source": "No official Google PM round page captured; prep-guide synthesis only",
+        "verified_on": "2026-12-19"
+      }
+    },
+    {
+      "id": "delivery",
+      "name": "Executive Presence & Pacing",
+      "layer": "acoustic_on_device",
+      "weight": 0.2,
+      "strong_signal": "135–155 WPM, crisp downward closes, deliberate beats between sections",
+      "ding_signal": "Rushed stretch or uptalk on the recommendation",
+      "self_check": "Measured automatically on device.",
+      "evidence": {
+        "status": "Verified",
+        "source": "Speech Coach on-device DSP",
+        "verified_on": "2026-12-19"
+      }
+    }
+  ],
+  "prompts": [
+    {
+      "id": "ga-1",
+      "title": "Product Vision — Underserved Segment",
+      "text": "Design a product that helps older adults manage their health appointments and medications.",
+      "origin": "synthesized",
+      "ip_check": "no scraped text",
+      "close_target": "Land on the narrow segment, v1 wedge, 2-year ecosystem arc, and primary risk."
+    },
+    {
+      "id": "ga-2",
+      "title": "Product Analysis — Metric Drop",
+      "text": "You're the PM for a team document editor. Weekly active editors fell 12% over two weeks. What do you do?",
+      "origin": "synthesized",
+      "ip_check": "no scraped text",
+      "close_target": "Close with your top diagnostic cut, confirmation signal, and immediate action."
+    },
+    {
+      "id": "ga-3",
+      "title": "Gemini AI Product Sense (Framing)",
+      "text": "Design an AI study helper inside a document editor for college students, and say how you'd know it helps them learn.",
+      "origin": "synthesized",
+      "ip_check": "no scraped text",
+      "close_target": "State the learning metric, the integrity guardrail, and the rollback trigger."
+    }
+  ]
+}

@@ -1,0 +1,130 @@
+{
+  "schema_version": "4.0",
+  "pack_id": "anthropic__written_proposal_defense",
+  "pack_version": "1.0.0",
+  "company": {
+    "id": "anthropic",
+    "display_name": "Anthropic",
+    "family": "frontier_ai_labs",
+    "disclaimer": "Public-Signal Rubric Proxy — independent prep calibrated to publicly discussed interview styles, not affiliated with or endorsed by Anthropic. Not an official score."
+  },
+  "interview_track": {
+    "id": "written_proposal_defense",
+    "display_name": "Written proposal + spoken defense"
+  },
+  "status": "preview",
+  "last_verified": "2026-12-19",
+  "ttl_days": 90,
+  "next_review_due": "2027-03-19",
+  "verified_by": "Sage",
+  "sources": [
+    {
+      "title": "Anthropic Guidance on Candidates' AI Usage",
+      "url": "https://www.anthropic.com/candidate-ai-guidance",
+      "published": "2025-07-10",
+      "accessed": "2026-12-19"
+    },
+    {
+      "title": "Anthropic Careers",
+      "url": "https://www.anthropic.com/careers",
+      "published": "2026-12-19",
+      "accessed": "2026-12-19"
+    },
+    {
+      "title": "Aced Anthropic PM Interview Guide",
+      "url": "https://www.tryexponent.com/guides/anthropic-product-manager-interview",
+      "published": "2026-11-15",
+      "accessed": "2026-12-19"
+    },
+    {
+      "title": "Insider Loops Anthropic PM Interview",
+      "url": "https://www.insiderloops.com/blog/anthropic-product-manager-interview",
+      "published": "2026-12-03",
+      "accessed": "2026-12-19"
+    }
+  ],
+  "criteria": [
+    {
+      "id": "proposal_defense",
+      "name": "3-Page Proposal Spoken Defense",
+      "layer": "rubric_self_check",
+      "weight": 0.25,
+      "strong_signal": "Assumes nobody pre-read; covers audience, model trajectory, strategy, and pre-answers objections",
+      "ding_signal": "Reads slides verbatim or skips failure criteria",
+      "self_check": "Did I name the 30-day kill criterion and how the next model improves the feature?",
+      "evidence": {
+        "status": "Verified",
+        "source": "Aced ~Nov 2026; Insider Loops Dec 3, 2026",
+        "verified_on": "2026-12-19"
+      }
+    },
+    {
+      "id": "safety_capability",
+      "name": "Safety & Capability Trade-Off Rigor",
+      "layer": "rubric_self_check",
+      "weight": 0.25,
+      "strong_signal": "Weighs severity, reversibility, and external pressure rather than sloganizing",
+      "ding_signal": "Avoids the trade-off with 'safety always wins'",
+      "self_check": "Did I weigh severity and reversibility to make a concrete prioritization call?",
+      "evidence": {
+        "status": "Verified",
+        "source": "Aced ~Nov 2026; Tough Tongue AI Dec 8, 2026",
+        "verified_on": "2026-12-19"
+      }
+    },
+    {
+      "id": "honest_reflection",
+      "name": "Honest Skepticism & Reflection",
+      "layer": "rubric_self_check",
+      "weight": 0.3,
+      "strong_signal": "Direct, non-evasive reflection on doubt or changed mind without rigid STAR polish",
+      "ding_signal": "Over-rehearsed STAR spin that hides discomfort",
+      "self_check": "Did I speak candidly about being wrong and what disconfirming evidence I now seek?",
+      "evidence": {
+        "status": "Inferred",
+        "source": "Aced culture round report (no official Anthropic PM rubric)",
+        "verified_on": "2026-12-19"
+      }
+    },
+    {
+      "id": "delivery",
+      "name": "Calm Authority & Downward Closes",
+      "layer": "acoustic_on_device",
+      "weight": 0.2,
+      "strong_signal": "Measured pace (135–155 WPM), downward closes on hard trade-offs, clean pauses",
+      "ding_signal": "Trailing off on risk trade-offs; uptalk",
+      "self_check": "Measured automatically on device.",
+      "evidence": {
+        "status": "Verified",
+        "source": "Speech Coach on-device DSP",
+        "verified_on": "2026-12-19"
+      }
+    }
+  ],
+  "prompts": [
+    {
+      "id": "aa-1",
+      "title": "Defend the 3-Page Proposal",
+      "text": "You proposed a feature that drafts weekly progress summaries for research teams. Give your spoken defense, then take questions.",
+      "origin": "synthesized",
+      "ip_check": "no scraped text",
+      "close_target": "Land on the 30-day failure metric, what you cut with half the time, and the mitigation for the worst outcome."
+    },
+    {
+      "id": "aa-2",
+      "title": "Safety vs. Capability Prioritization",
+      "text": "Your roadmap has one slot next quarter: a capability improvement users are asking for, or a safety fix for a rare but serious failure. Which do you pick?",
+      "origin": "synthesized",
+      "ip_check": "no scraped text",
+      "close_target": "Commit to one slot using severity, reversibility, and mitigation timing."
+    },
+    {
+      "id": "aa-3",
+      "title": "Culture & Conviction",
+      "text": "Tell me about a time you changed your mind about something you felt strongly about at work. What did it feel like?",
+      "origin": "synthesized",
+      "ip_check": "no scraped text",
+      "close_target": "I was wrong about the launch risk, it was uncomfortable to admit in front of the team, and I now ask for the disconfirming data before I commit."
+    }
+  ]
+}
