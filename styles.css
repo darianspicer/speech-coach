@@ -1244,3 +1244,290 @@ audio {
     transition: none;
   }
 }
+
+/* ==========================================================================
+   v3.1 — Field-test fixes (Dec 19, 2026)
+   ========================================================================== */
+
+/* Cue key + passage bar: non-scrolling flex siblings ABOVE the scroll container */
+.warmup-chrome {
+  flex: 0 0 auto;
+  background: var(--sc-bg-surface);
+  border-bottom: 1px solid var(--sc-border-subtle);
+  padding: 0 16px;
+}
+
+.warmup-chrome .cue-key {
+  position: static;
+  top: auto;
+  margin: 0;
+  padding: 0;
+  min-height: 30px;
+  border-bottom: 0;
+  justify-content: center;
+}
+
+.cue-beat-sample {
+  width: auto;
+  height: auto;
+  background: transparent;
+  color: var(--sc-text-primary);
+  font-weight: 700;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.cue-drop-sample {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--sc-accent);
+  font-size: 17px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.passage-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 4px;
+}
+
+.passage-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 2px 10px;
+  border-radius: var(--sc-radius-pill);
+  background: var(--sc-bg-sunken);
+  color: var(--sc-text-primary);
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.passage-pill.is-benchmark {
+  background: var(--sc-warn-soft);
+  color: var(--sc-warn);
+}
+
+.btn-shuffle {
+  appearance: none;
+  flex: 0 0 auto;
+  min-height: 44px;
+  min-width: 88px;
+  padding: 0 14px;
+  border: 1.5px solid var(--sc-accent);
+  border-radius: var(--sc-radius-sm);
+  background: var(--sc-bg-surface);
+  color: var(--sc-accent);
+  font-family: var(--sc-font-body);
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.benchmark-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 6px;
+  padding: 4px 6px 4px 10px;
+  border-radius: var(--sc-radius-sm);
+  background: var(--sc-warn-soft);
+  color: var(--sc-warn);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.btn-random-chip {
+  appearance: none;
+  flex: 0 0 auto;
+  min-height: 44px;
+  min-width: 72px;
+  padding: 0 12px;
+  border: 1.5px solid var(--sc-warn);
+  border-radius: var(--sc-radius-sm);
+  background: var(--sc-bg-surface);
+  color: var(--sc-warn);
+  font-family: var(--sc-font-body);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.stage-frame {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+#panel-warmup .teleprompter-stage {
+  padding: 10px 20px 14px;
+}
+
+#panel-warmup .teleprompter-stage.is-verdict {
+  padding: 8px 14px 6px;
+}
+
+/* Unmistakable active pacer word: cobalt pill + faux-bold (no width change) + bottom bar. Zero reflow. */
+.pacer-word.is-active {
+  background: var(--sc-accent-soft);
+  color: var(--sc-accent);
+  text-shadow: 0.45px 0 0 currentColor, -0.45px 0 0 currentColor, 0 0.4px 0 currentColor;
+  box-shadow:
+    -3px 0 0 var(--sc-accent-soft),
+    3px 0 0 var(--sc-accent-soft),
+    inset 0 -3px 0 var(--sc-accent);
+  border-radius: 5px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.pacer-word.is-active.cue-stress {
+  text-decoration-color: var(--sc-accent);
+}
+
+/* Downward-landing cue: prosody mark, not a button */
+.word-drop-group {
+  white-space: nowrap;
+}
+
+.cue-drop {
+  display: inline;
+  height: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--sc-accent);
+  font-family: var(--sc-font-body);
+  font-size: 1.05em;
+  font-weight: 800;
+  line-height: 1;
+  margin-left: 3px;
+  vertical-align: baseline;
+  white-space: nowrap;
+  letter-spacing: 0;
+}
+
+/* Centered translucent countdown overlay over the visible passage */
+.countdown-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--sc-bg-surface) 58%, transparent);
+  pointer-events: none;
+}
+
+.countdown-overlay .countdown-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 132px;
+  min-height: 132px;
+  padding: 0 22px;
+  border-radius: 28px;
+  background: color-mix(in srgb, var(--sc-bg-inverse) 86%, transparent);
+  color: var(--sc-text-on-inverse);
+  font-family: var(--sc-font-display);
+  font-size: 84px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.25);
+}
+
+.countdown-overlay .countdown-num.is-speak {
+  font-size: 44px;
+  letter-spacing: -0.01em;
+}
+
+/* Verdict hero: Overall Readiness centered */
+.verdict-hero-centered {
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  text-align: center;
+}
+
+.verdict-hero-caption {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--sc-text-secondary);
+}
+
+.verdict-score-line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.verdict-score-sep {
+  font-size: 22px;
+  color: var(--sc-text-secondary);
+  line-height: 1;
+}
+
+.verdict-hero-centered + .verdict-note {
+  text-align: center;
+}
+
+#panel-warmup .verdict-card {
+  gap: 7px;
+}
+
+#panel-warmup .verdict-tile {
+  padding: 6px 9px;
+}
+
+.readiness-hero .verdict-score-line {
+  justify-content: flex-start;
+}
+
+.readiness-hero .verdict-note {
+  margin-top: 6px;
+}
+
+.benchmark-action-row {
+  margin-top: 10px;
+  display: flex;
+  justify-content: flex-start;
+}
+
+.benchmark-pill {
+  min-height: 44px;
+}
+
+/* v3.1 polish: arm's-length down arrow (20px bold cobalt, >=4.5:1), still bound to final word */
+.word-drop-group .cue-drop {
+  display: inline-block;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1;
+  margin-left: 4px;
+  color: var(--sc-accent);
+  vertical-align: -1px;
+  -webkit-text-stroke: 0.6px var(--sc-accent);
+}
+.cue-key .cue-drop-sample {
+  font-size: 18px;
+  font-weight: 700;
+}

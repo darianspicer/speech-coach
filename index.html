@@ -39,20 +39,30 @@
 
     <!-- MODE 1: WARM-UP (3-zone 100dvh teleprompter -> in-place Verdict) -->
     <section id="panel-warmup" class="stage-panel" role="tabpanel" aria-labelledby="tab-warmup">
+      <!-- v3.1: cue key + passage bar are NON-scrolling flex siblings ABOVE the scrollable stage (line 1 never clipped) -->
+      <div id="warmup-chrome" class="warmup-chrome">
+        <div id="cue-key" class="cue-key">
+          <div class="cue-key-items" aria-label="Cue key: bold means stress, vertical bar means beat, down arrow means land low">
+            <span class="cue-key-item"><strong class="key-stress">Bold</strong> = stress</span>
+            <span class="cue-key-sep" aria-hidden="true">·</span>
+            <span class="cue-key-item"><span class="cue-beat-sample" aria-hidden="true">|</span> = beat</span>
+            <span class="cue-key-sep" aria-hidden="true">·</span>
+            <span class="cue-key-item"><span class="cue-drop-sample" aria-hidden="true">↓</span> = land low</span>
+          </div>
+        </div>
+        <div id="passage-bar" class="passage-bar">
+          <span id="passage-pill" class="passage-pill" aria-live="polite">Random · #1/20</span>
+          <button id="btn-shuffle" class="btn-shuffle" type="button" aria-label="Shuffle: show a new random warm-up passage">Shuffle</button>
+        </div>
+        <div id="benchmark-banner" class="benchmark-banner hidden" role="status">
+          <span>Fixed Weekly Benchmark — tap Random to resume sight-reading</span>
+          <button id="btn-exit-benchmark" class="btn-random-chip" type="button">Random</button>
+        </div>
+      </div>
+
+      <div class="stage-frame">
       <div id="warmup-stage" class="teleprompter-stage">
         <div class="teleprompter-inner">
-          <!-- Sticky 1-line cue key + quiet Weekly Benchmark toggle -->
-          <div id="cue-key" class="cue-key">
-            <div class="cue-key-items" aria-label="Cue key: bold underline means stress, vertical bar means beat, drop chip means land low">
-              <span class="cue-key-item"><strong class="key-stress">Bold</strong> stress</span>
-              <span class="cue-key-sep" aria-hidden="true">·</span>
-              <span class="cue-key-item"><span class="cue-beat-sample" aria-hidden="true"></span> beat</span>
-              <span class="cue-key-sep" aria-hidden="true">·</span>
-              <span class="cue-key-item"><span class="cue-drop-sample" aria-hidden="true">↓ DROP</span> land low</span>
-            </div>
-            <button id="btn-benchmark-toggle" class="benchmark-pill" type="button" aria-pressed="false" title="Switch to fixed weekly benchmark passage">Weekly</button>
-          </div>
-
           <div id="warmup-reading-wrap">
             <p id="warmup-paragraph" class="reading-text" aria-label="Warm-up passage"></p>
           </div>
@@ -62,10 +72,10 @@
           <div id="banner-slot" class="status-slot hidden"></div>
           <div id="undo-slot" class="status-slot hidden"></div>
         </div>
+      </div>
 
-        <div id="warmup-countdown" class="countdown-pill hidden" role="status" aria-live="polite">
+        <div id="warmup-countdown" class="countdown-overlay hidden" role="status" aria-live="assertive">
           <span id="warmup-countdown-num" class="countdown-num">3</span>
-          <span class="countdown-label">Ready</span>
         </div>
       </div>
 
@@ -78,9 +88,9 @@
           <!-- Ready Controls -->
           <div id="warmup-controls-ready" class="dock-controls">
             <div class="pace-pills" role="group" aria-label="Pace WPM">
-              <button class="pace-btn" type="button" data-wpm="140" aria-pressed="false">140</button>
-              <button class="pace-btn" type="button" data-wpm="155" aria-pressed="true">155</button>
-              <button class="pace-btn" type="button" data-wpm="170" aria-pressed="false">170</button>
+              <button class="pace-btn" type="button" data-wpm="130" aria-pressed="false">130</button>
+              <button class="pace-btn" type="button" data-wpm="140" aria-pressed="true">140</button>
+              <button class="pace-btn" type="button" data-wpm="155" aria-pressed="false">155</button>
             </div>
             <button id="btn-cues" class="cue-toggle" type="button" aria-pressed="true">Cues</button>
             <span id="warmup-timer" class="dock-timer">2:00</span>
@@ -104,8 +114,8 @@
             <button id="btn-warmup-cta" class="btn-cta" type="button">Start Warm-Up</button>
           </div>
           <div id="warmup-cta-pair" class="cta-pair hidden">
-            <button id="btn-warmup-left" class="btn-cta" type="button">Retake Warm-Up</button>
-            <button id="btn-warmup-right" class="btn-cta-secondary" type="button">2 Drill →</button>
+            <button id="btn-warmup-left" class="btn-cta" type="button">Retake (New Passage)</button>
+            <button id="btn-warmup-right" class="btn-cta-secondary" type="button">Next: 2 Drill</button>
           </div>
         </div>
       </div>
@@ -156,6 +166,15 @@
     <!-- MODE 3: SCORECARD & HISTORY -->
     <section id="panel-scorecard" class="scorecard-panel hidden" role="tabpanel" aria-labelledby="tab-scorecard">
       <div class="scorecard-inner">
+        <!-- v3.1: Latest Overall Readiness Score hero -->
+        <article id="scorecard-readiness-card" class="surface-card readiness-hero-card" aria-label="Latest Overall Readiness Score">
+          <div class="card-header">
+            <h2 class="section-heading">Overall Readiness</h2>
+            <span id="scorecard-readiness-when" class="caption">Latest take</span>
+          </div>
+          <div id="scorecard-readiness-hero" class="readiness-hero"></div>
+        </article>
+
         <!-- Calibration -> Drill Transfer + Separate Weekly Benchmark Trend -->
         <article id="scorecard-transfer-card" class="surface-card">
           <div class="card-header">
@@ -164,6 +183,9 @@
           </div>
           <div id="scorecard-transfer-row" class="transfer-row"></div>
           <div id="benchmark-trend-wrap" class="benchmark-wrap"></div>
+          <div class="benchmark-action-row">
+            <button id="btn-benchmark-toggle" class="benchmark-pill" type="button" aria-pressed="false" title="Read the fixed weekly benchmark passage in Warm-Up">Weekly Benchmark passage</button>
+          </div>
         </article>
 
         <article class="surface-card">

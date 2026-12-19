@@ -335,3 +335,66 @@ export function countWords(text) {
   const tokens = text.trim().match(/[A-Za-z0-9'’-]+/g);
   return tokens ? tokens.length : 0;
 }
+
+// ==========================================================================
+// v3.1 — Pure helpers (unit-testable in node)
+// ==========================================================================
+
+// Unhurried Auto-Start countdown: 3 (900ms) -> 2 (900ms) -> 1 (900ms) -> Speak (500ms settle) -> word 1.
+export const COUNTDOWN_BEAT_MS = 900;
+export const COUNTDOWN_SPEAK_MS = 500;
+export const COUNTDOWN_STEPS = ["3", "2", "1", "Speak"];
+
+function escapeHtmlLocal(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export const DROP_CUE_HTML =
+  '<span class="cue-drop" role="img" aria-label="drop pitch and land low">↓</span>';
+
+/**
+ * Builds the teleprompter HTML for a passage.
+ * Downward-close sentence endings: the final word AND its ↓ cue are wrapped together in
+ * <span class="word-drop-group"> (white-space: nowrap) so the ↓ can never orphan-wrap
+ * onto the start of the next line.
+ */
+export function buildPassageHtml(passage) {
+  const words = String(passage.paragraph || "").split(/\s+/).filter(Boolean);
+  const stressSet = new Set((passage.stressWords || []).map((s) => s.toLowerCase()));
+  const downSentences = new Set(passage.downCloseSentences || []);
+  let sentenceIdx = 0;
+  const parts = [];
+  for (let idx = 0; idx < words.length; idx++) {
+    const w = words[idx];
+    const isStress = stressSet.has(w.toLowerCase());
+    const cls = isStress ? "pacer-word cue-stress" : "pacer-word";
+    const srSuffix = isStress ? '<span class="sr-only"> (stress)</span>' : "";
+    const wordHtml = '<span class="' + cls + '" data-widx="' + idx + '">' + escapeHtmlLocal(w) + srSuffix + "</span>";
+    if (/[.!?]["')\]]?$/.test(w)) {
+      if (downSentences.has(sentenceIdx) && !w.endsWith("?")) {
+        parts.push('<span class="word-drop-group">' + wordHtml + DROP_CUE_HTML + "</span>");
+      } else {
+        parts.push(wordHtml);
+      }
+      sentenceIdx++;
+    } else if (/[,;:—]["')\]]?$/.test(w)) {
+      parts.push(wordHtml + '<span class="cue-beat" role="img" aria-label="beat"></span>');
+    } else {
+      parts.push(wordHtml);
+    }
+  }
+  return parts.join(" ");
+}
+
+/** Passage pill label, e.g. "Random · #7/20 · Strategy". */
+export function passagePillLabel(passage, benchmarkMode) {
+  if (benchmarkMode || (passage && passage.isBenchmark)) return "Weekly · Fixed Benchmark";
+  const i = WARMUP_PASSAGES.findIndex((p) => passage && p.id === passage.id);
+  const n = i >= 0 ? i + 1 : 1;
+  const topic = passage && passage.topic ? " · " + passage.topic : "";
+  return "Random · #" + n + "/" + WARMUP_PASSAGES.length + topic;
+}
