@@ -5,45 +5,88 @@ const DB_NAME = "speech-coach-db";
 const DB_VERSION = 1;
 const MAX_AUDIO_SESSIONS = 30;
 const PREF_KEY = "speech-coach-prefs-v1";
+const LAST_SHOWN_KEY = "speech-coach-last-shown-passage";
 const PASSAGE_HISTORY_RETENTION_MS = 60 * 24 * 60 * 60 * 1000;
 
+// v3.1 prefs schema: default pacer slowed from 155 -> 140 WPM; options 130 / 140 / 155.
+export const PREFS_VERSION = "3.1";
+export const PACER_WPM_OPTIONS = [130, 140, 155];
+export const DEFAULT_PACER_WPM = 140;
+
 export const DEFAULT_PREFS = {
-  pacerWpm: 155,
+  prefsVersion: PREFS_VERSION,
+  pacerWpm: DEFAULT_PACER_WPM,
   lastMode: "warmup",
   transcriptOptIn: false,
   autoStop: true,
   cuesOn: true
 };
 
+/**
+ * Normalizes a stored pacer speed to a valid option for the current schema.
+ * - Non-finite / non-numeric / unknown values -> 140.
+ * - Pre-v3.1 prefs: the old default 155 (and old 170 / 135) migrate to 140; an explicit old 140 stays 140.
+ * - v3.1 prefs: 130 / 140 / 155 kept as chosen.
+ */
+export function normalizePacerWpm(value, prefsVersion) {
+  const n = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+  const migrated = prefsVersion === PREFS_VERSION;
+  if (typeof n !== "number" || !Number.isFinite(n)) return DEFAULT_PACER_WPM;
+  if (!migrated) {
+    if (n === 140) return 140;
+    return DEFAULT_PACER_WPM; // old default 155, old 170, old 135, anything else
+  }
+  return PACER_WPM_OPTIONS.includes(n) ? n : DEFAULT_PACER_WPM;
+}
+
 export function loadPrefs() {
   try {
     const raw = localStorage.getItem(PREF_KEY);
     if (!raw) return { ...DEFAULT_PREFS };
     const parsed = JSON.parse(raw);
-    return {
-      pacerWpm: [140, 155, 170].includes(parsed.pacerWpm)
-        ? parsed.pacerWpm
-        : parsed.pacerWpm === 135
-          ? 140
-          : 155,
+    if (!parsed || typeof parsed !== "object") return { ...DEFAULT_PREFS };
+    const prefs = {
+      prefsVersion: PREFS_VERSION,
+      pacerWpm: normalizePacerWpm(parsed.pacerWpm, parsed.prefsVersion),
       lastMode: ["warmup", "drill", "scorecard"].includes(parsed.lastMode) ? parsed.lastMode : "warmup",
       transcriptOptIn: Boolean(parsed.transcriptOptIn),
       autoStop: typeof parsed.autoStop === "boolean" ? parsed.autoStop : true,
       cuesOn: typeof parsed.cuesOn === "boolean" ? parsed.cuesOn : true
     };
+    if (parsed.prefsVersion !== PREFS_VERSION) {
+      // Persist the migration once so the calmer 140 default sticks.
+      try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch {}
+    }
+    return prefs;
   } catch {
     return { ...DEFAULT_PREFS };
   }
 }
 
 export function savePrefs(partial) {
-  const next = { ...loadPrefs(), ...partial };
+  const next = { ...loadPrefs(), ...partial, prefsVersion: PREFS_VERSION };
+  if (!PACER_WPM_OPTIONS.includes(next.pacerWpm)) next.pacerWpm = DEFAULT_PACER_WPM;
   try {
     localStorage.setItem(PREF_KEY, JSON.stringify(next));
   } catch {
     // Ignore storage-blocked preference writes
   }
   return next;
+}
+
+// Last passage SHOWN (not only recorded) so a reload never re-shows the passage just seen.
+export function loadLastShownPassage() {
+  try {
+    return localStorage.getItem(LAST_SHOWN_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastShownPassage(id) {
+  try {
+    if (id) localStorage.setItem(LAST_SHOWN_KEY, String(id));
+  } catch {}
 }
 
 class LocalStore {

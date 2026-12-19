@@ -8,11 +8,15 @@ import {
   RUBRIC_DIMENSIONS,
   selectNextPassage,
   getTodayWeekday,
-  countWords
+  countWords,
+  buildPassageHtml,
+  passagePillLabel,
+  COUNTDOWN_BEAT_MS,
+  COUNTDOWN_SPEAK_MS
 } from "./drills.js";
 import { analyzeAudio, analyzeTranscriptText, computeReadinessScore, AutoStopDetector } from "./dsp.js";
 import { SpeechRecorder, encodeWavBlob, isSpeechRecognitionSupported } from "./recorder.js";
-import { store, loadPrefs, savePrefs } from "./storage.js";
+import { store, loadPrefs, savePrefs, loadLastShownPassage, saveLastShownPassage, DEFAULT_PACER_WPM, PACER_WPM_OPTIONS } from "./storage.js";
 
 const $ = (id) => document.getElementById(id);
 const todayKey = () => new Date().toISOString().slice(0, 10);
@@ -21,7 +25,7 @@ const state = {
   mode: "warmup",
   weekday: "mon",
   isWeekend: false,
-  pacerWpm: 155,
+  pacerWpm: 140,
   cuesOn: true,
   autoStop: true,
   transcriptOptIn: false,
@@ -54,6 +58,8 @@ const state = {
   activeWordIdx: -1,
   lastScrolledLineY: -1,
   countdownTimer: null,
+  pacerIntervalId: null,
+  lastShownPassageId: null,
   countdownActive: false,
   autoStopDetector: null,
   autoStopTriggered: false,
@@ -151,7 +157,8 @@ function getPacerTimeline() {
   const rawWeights = words.map((w) => {
     const syl = estimateSyllables(w);
     let weight = 0.62 + syl * 0.25;
-    if (/[.!?]["')\]]?$/.test(w)) weight += 0.92;
+    // v3.1: longer breathing beat at sentence closes so the pacer doesn't rush into the next sentence
+    if (/[.!?]["')\]]?$/.test(w)) weight += 1.6;
     else if (/[;—:]["')\]]?$/.test(w)) weight += 0.56;
     else if (/[,]["')\]]?$/.test(w)) weight += 0.36;
     return weight;
@@ -363,37 +370,44 @@ function renderWarmupPassage() {
   const benchBtn = $("btn-benchmark-toggle");
   if (benchBtn) {
     benchBtn.setAttribute("aria-pressed", state.benchmarkMode ? "true" : "false");
-    benchBtn.textContent = state.benchmarkMode ? "Weekly ✓" : "Weekly";
+    benchBtn.textContent = state.benchmarkMode ? "Weekly Benchmark: ON (tap for Random)" : "Weekly Benchmark passage";
+  }
+  const banner = $("benchmark-banner");
+  if (banner) banner.classList.toggle("hidden", !state.benchmarkMode);
+  const pill = $("passage-pill");
+  if (pill) {
+    pill.textContent = passagePillLabel(passage, state.benchmarkMode);
+    pill.classList.toggle("is-benchmark", Boolean(state.benchmarkMode));
+  }
+  if (!state.benchmarkMode && passage && passage.id) {
+    state.lastShownPassageId = passage.id;
+    saveLastShownPassage(passage.id);
   }
 
-  const words = passage.paragraph.split(/\s+/);
-  const stressSet = new Set((passage.stressWords || []).map((s) => s.toLowerCase()));
-  const downSentences = new Set(passage.downCloseSentences || []);
-
-  let sentenceIdx = 0;
-  const htmlParts = [];
-  for (let idx = 0; idx < words.length; idx++) {
-    const w = words[idx];
-    const isStress = stressSet.has(w.toLowerCase());
-    const cls = isStress ? "pacer-word cue-stress" : "pacer-word";
-    const srSuffix = isStress ? '<span class="sr-only"> (stress)</span>' : "";
-    let tokenHtml = '<span class="' + cls + '" data-widx="' + idx + '">' + escapeHtml(w) + srSuffix + "</span>";
-
-    if (/[.!?]["')\]]?$/.test(w)) {
-      if (downSentences.has(sentenceIdx) && !w.endsWith("?")) {
-        tokenHtml += '<span class="cue-drop" role="img" aria-label="drop pitch and land low">' + DROP_ARROW_SVG + "DROP</span>";
-      }
-      sentenceIdx++;
-    } else if (/[,;:—]["')\]]?$/.test(w)) {
-      tokenHtml += '<span class="cue-beat" role="img" aria-label="beat"></span>';
-    }
-    htmlParts.push(tokenHtml);
-  }
-
-  $("warmup-paragraph").innerHTML = htmlParts.join(" ");
+  $("warmup-paragraph").innerHTML = buildPassageHtml(passage);
+  $("warmup-paragraph").dataset.passageId = passage.id;
   state.activeWordIdx = -1;
   state.lastScrolledLineY = -1;
+  const stage = $("warmup-stage");
+  if (stage) stage.scrollTop = 0;
   applyCuesClass();
+}
+
+// Fresh randomized passage: 14-day cooldown + never the passage currently/just shown.
+function pickFreshPassage(extraExclude = []) {
+  const ex = new Set(extraExclude.filter(Boolean));
+  if (state.currentPassage && !state.currentPassage.isBenchmark) ex.add(state.currentPassage.id);
+  if (state.lastShownPassageId) ex.add(state.lastShownPassageId);
+  return selectNextPassage(state.passageHistory, Date.now(), Array.from(ex));
+}
+
+function shufflePassage() {
+  if (state.recording || state.countdownActive) return;
+  state.benchmarkMode = false;
+  state.currentPassage = pickFreshPassage();
+  renderWarmupPassage();
+  if (state.warmupInVerdict) setWarmupView("ready");
+  announce("New random passage: " + passagePillLabel(state.currentPassage, false));
 }
 
 function renderDrillPromptHeader() {
@@ -447,14 +461,25 @@ function setPacerWord(idx) {
   const stage = $("warmup-stage");
   const activeEl = spans[clamped];
   if (stage && activeEl) {
-    const lineY = activeEl.offsetTop;
-    if (Math.abs(lineY - state.lastScrolledLineY) > 10) {
-      state.lastScrolledLineY = lineY;
-      const focalOffset = stage.clientHeight * 0.34;
-      const targetTop = Math.max(0, lineY - focalOffset);
-      if (Math.abs(stage.scrollTop - targetTop) > 18) {
-        stage.scrollTo({ top: targetTop, behavior: prefersReducedMotion() ? "auto" : "smooth" });
-      }
+    // Position of the active word within the scrollable stage content.
+    const stageRect = stage.getBoundingClientRect();
+    const wordRect = activeEl.getBoundingClientRect();
+    const lineTop = wordRect.top - stageRect.top + stage.scrollTop;
+    const lineBottom = lineTop + wordRect.height;
+    const viewH = stage.clientHeight;
+    const gentleLine = stage.scrollTop + viewH * 0.45;
+    let targetTop = stage.scrollTop;
+    // v3.1 gentle follow: never scroll while the active word sits in the top 45% of the stage
+    // (keeps lines 1-3 fully visible); afterwards keep the active word near the 45% line.
+    if (lineBottom > gentleLine + 4) {
+      targetTop = Math.max(0, lineBottom - viewH * 0.45 - wordRect.height * 0.5);
+    }
+    // Never let the active word fall below the visible area.
+    if (lineBottom - targetTop > viewH - 8) targetTop = lineBottom - viewH + 8;
+    targetTop = Math.max(0, Math.round(targetTop));
+    if (Math.abs(stage.scrollTop - targetTop) > 6) {
+      state.lastScrolledLineY = lineTop;
+      stage.scrollTo({ top: targetTop, behavior: prefersReducedMotion() ? "auto" : "smooth" });
     }
   }
 }
@@ -464,25 +489,50 @@ function stopPacerRaf() {
     cancelAnimationFrame(state.pacerRafId);
     state.pacerRafId = null;
   }
+  if (state.pacerIntervalId) {
+    clearInterval(state.pacerIntervalId);
+    state.pacerIntervalId = null;
+  }
+}
+
+function pacerIndexAt(timeline, elapsedMs) {
+  let idx = 0;
+  for (let i = 0; i < timeline.starts.length; i++) {
+    if (elapsedMs >= timeline.starts[i]) idx = i;
+    else break;
+  }
+  return idx;
 }
 
 function startPacerRaf() {
   stopPacerRaf();
+  if (!PACER_WPM_OPTIONS.includes(state.pacerWpm)) state.pacerWpm = DEFAULT_PACER_WPM;
   const timeline = getPacerTimeline();
+  const stage = $("warmup-stage");
+  if (stage) stage.scrollTop = 0;
   setPacerWord(0);
 
-  const tick = () => {
-    if (!state.recording || state.activeSlot !== "warmup") return;
-    const elapsedMs = performance.now() - state.recStartMs;
-    let idx = 0;
-    for (let i = 0; i < timeline.starts.length; i++) {
-      if (elapsedMs >= timeline.starts[i]) idx = i;
-      else break;
+  const step = () => {
+    if (!state.recording || state.activeSlot !== "warmup") {
+      stopPacerRaf();
+      return;
     }
-    setPacerWord(idx);
-    state.pacerRafId = requestAnimationFrame(tick);
+    const elapsedMs = performance.now() - state.recStartMs;
+    try {
+      setPacerWord(pacerIndexAt(timeline, elapsedMs));
+    } catch (err) {
+      // Never let a scroll/layout error kill the highlight loop.
+    }
+    state.pacerRafId = requestAnimationFrame(step);
   };
-  state.pacerRafId = requestAnimationFrame(tick);
+  state.pacerRafId = requestAnimationFrame(step);
+  // Fallback clock: keeps the pacer advancing even if requestAnimationFrame is throttled/suspended.
+  state.pacerIntervalId = setInterval(() => {
+    if (!state.recording || state.activeSlot !== "warmup") return;
+    try {
+      setPacerWord(pacerIndexAt(timeline, performance.now() - state.recStartMs));
+    } catch {}
+  }, 100);
 }
 
 // ==========================================================================
@@ -561,7 +611,7 @@ function setWarmupView(view) {
     if (isVerdict) stage.scrollTop = 0;
   }
 
-  $("cue-key").classList.toggle("hidden", isVerdict);
+  $("warmup-chrome").classList.toggle("hidden", isVerdict);
   $("warmup-reading-wrap").classList.toggle("hidden", isVerdict);
   $("warmup-verdict").classList.toggle("hidden", !isVerdict);
 
@@ -669,22 +719,32 @@ function runReadyCountdown(slot, onDone) {
   const stage = $("warmup-stage");
   if (stage) stage.scrollTop = 0;
 
-  let step = 3;
-  if (num) num.textContent = String(step);
+  // Unhurried: 3 (900ms) -> 2 (900ms) -> 1 (900ms) -> Speak (500ms) -> recording / word 1.
+  const steps = ["3", "2", "1", "Speak"];
+  let i = 0;
+  const show = () => {
+    if (num) {
+      num.textContent = steps[i];
+      num.classList.toggle("is-speak", steps[i] === "Speak");
+    }
+  };
+  show();
   if (pill) pill.classList.remove("hidden");
   updateCtaButtons();
+  announce("Get ready. 3");
 
   const advance = () => {
-    step -= 1;
-    if (step > 0) {
-      if (num) num.textContent = String(step);
-      state.countdownTimer = setTimeout(advance, 550);
+    i += 1;
+    if (i < steps.length) {
+      show();
+      announce(steps[i]);
+      state.countdownTimer = setTimeout(advance, steps[i] === "Speak" ? COUNTDOWN_SPEAK_MS : COUNTDOWN_BEAT_MS);
     } else {
       hideCountdown();
       onDone();
     }
   };
-  state.countdownTimer = setTimeout(advance, 550);
+  state.countdownTimer = setTimeout(advance, COUNTDOWN_BEAT_MS);
 }
 
 async function cancelCountdown() {
@@ -816,7 +876,14 @@ async function finishRecording({ interruptedNotice = false, autoStopped = false 
     return;
   }
 
-  const capture = await recorder.stop();
+  const raw = await recorder.stop();
+  // recorder.stop() returns { pcm, durationMs, transcript }; normalize to the injectPcm shape.
+  const capture = {
+    ...raw,
+    samples: raw.samples || raw.pcm || new Float32Array(0),
+    durationSec: raw.durationSec != null ? raw.durationSec : (raw.durationMs || 0) / 1000,
+    transcriptText: raw.transcriptText || raw.transcript || ""
+  };
   await processCapturedAudio(slot, capture, { interruptedNotice, autoStopped });
   updateCtaButtons();
 }
@@ -902,6 +969,7 @@ async function processCapturedAudio(slot, capture, { interruptedNotice = false, 
       await persistDailyProgress();
     }
 
+    state.passageConsumed = true;
     renderWarmupVerdict();
   } else if (slot === "take1") {
     state.take1 = take;
@@ -974,12 +1042,16 @@ function renderVerdictMarkup({ take, kicker, deltaHtml = "", subline = "", extra
   const provText = r.noisyWarning ? "Noisy room — approximate" : "Acoustic estimate";
   const provClass = r.noisyWarning ? "pill pill-warn" : "provenance-pill";
 
-  const tilesHtml = r.tiles
+  const tileOrder = ["pace", "closes", "pauses", "range"];
+  const tileLabel = { pace: "Pace", closes: "Closes", pauses: "Pauses", range: "Clarity" };
+  const tilesHtml = tileOrder
+    .map((k) => r.tiles.find((t) => t.key === k))
+    .filter(Boolean)
     .map(
       (t) =>
-        '<div class="verdict-tile">' +
+        '<div class="verdict-tile verdict-tile-compact">' +
           '<div class="verdict-tile-head">' +
-            '<span class="verdict-tile-label">' + escapeHtml(t.label) + "</span>" +
+            '<span class="verdict-tile-label">' + escapeHtml(tileLabel[t.key] || t.label) + "</span>" +
             '<span class="tile-status tile-status-' + t.statusTone + '">' + escapeHtml(t.statusText) + "</span>" +
           "</div>" +
           '<span class="verdict-tile-copy">' + escapeHtml(t.copy) + "</span>" +
@@ -988,22 +1060,25 @@ function renderVerdictMarkup({ take, kicker, deltaHtml = "", subline = "", extra
     .join("");
 
   const audioUrl = trackUrl(take.blob);
+  const heroLabel = r.score !== null ? r.score + " / 100 · " + r.verdictLabel : "Unscored · " + r.verdictLabel;
 
   return (
     '<div class="verdict-top-row">' +
       '<span class="verdict-kicker">' + escapeHtml(kicker) + "</span>" +
       '<span class="' + provClass + '">' + escapeHtml(provText) + "</span>" +
     "</div>" +
-    '<div class="verdict-hero">' +
-      '<div class="verdict-score-group">' +
+    '<div class="verdict-hero verdict-hero-centered" role="group" aria-label="Overall Readiness Score: ' + escapeHtml(heroLabel) + '">' +
+      '<span class="verdict-hero-caption">Overall Readiness</span>' +
+      '<div class="verdict-score-line">' +
         '<span class="verdict-score-num">' + scoreDisplay + "</span>" +
-        '<span class="verdict-score-denom">/100</span>' +
+        '<span class="verdict-score-denom">/ 100</span>' +
+        '<span class="verdict-score-sep" aria-hidden="true">·</span>' +
+        '<span class="verdict-badge verdict-badge-' + r.badgeTone + '">' +
+          badgeIconSvg(r.badgeTone) +
+          "<span>" + escapeHtml(r.verdictLabel) + "</span>" +
+        "</span>" +
         deltaHtml +
       "</div>" +
-      '<span class="verdict-badge verdict-badge-' + r.badgeTone + '">' +
-        badgeIconSvg(r.badgeTone) +
-        "<span>" + escapeHtml(r.verdictLabel) + "</span>" +
-      "</span>" +
     "</div>" +
     '<p class="verdict-note">' + escapeHtml(r.note) + "</p>" +
     (subline ? '<p class="verdict-subline">' + escapeHtml(subline) + "</p>" : "") +
@@ -1087,17 +1162,10 @@ function renderWarmupVerdict() {
   const rightBtn = $("btn-warmup-right");
   const isBoardReady = r.verdict === "board-ready";
 
-  if (isBoardReady) {
-    leftBtn.className = "btn-cta-secondary";
-    leftBtn.textContent = "Retake";
-    rightBtn.className = "btn-cta";
-    rightBtn.textContent = "2 Drill →";
-  } else {
-    leftBtn.className = "btn-cta";
-    leftBtn.textContent = take.isBenchmark ? "Retake Benchmark" : "Retake Warm-Up";
-    rightBtn.className = "btn-cta-secondary";
-    rightBtn.textContent = "2 Drill →";
-  }
+  leftBtn.className = isBoardReady ? "btn-cta-secondary" : "btn-cta";
+  leftBtn.textContent = "Retake (New Passage)";
+  rightBtn.className = isBoardReady ? "btn-cta" : "btn-cta-secondary";
+  rightBtn.textContent = "Next: 2 Drill";
 
   ensureZeroScrollVerdict($("warmup-stage"), el);
 }
@@ -1175,14 +1243,10 @@ function renderDrillVerdict(which) {
 
 // Retake Warm-Up: ALWAYS serve a fresh passage from the 20-passage 14-day pool (Sage Research)
 function startFreshWarmupRetake() {
-  if (!state.benchmarkMode) {
-    const prevId = state.currentPassage ? state.currentPassage.id : null;
-    state.currentPassage = selectNextPassage(
-      state.passageHistory,
-      Date.now(),
-      prevId ? [prevId] : []
-    );
-  }
+  const prevId = state.warmupTake && state.warmupTake.passageId ? state.warmupTake.passageId : null;
+  state.benchmarkMode = false; // retake always returns to fresh randomized sight-reading
+  state.currentPassage = pickFreshPassage(prevId ? [prevId] : []);
+  state.passageConsumed = false;
   renderWarmupPassage();
   setWarmupView("ready");
   beginRecording("warmup");
@@ -1219,7 +1283,7 @@ function renderTransferAndBenchmark() {
   if (!list.length) {
     benchEl.innerHTML =
       '<div class="benchmark-head"><span>Weekly Benchmark</span><span>0 takes logged</span></div>' +
-      '<p class="caption">Fixed weekly passage — separate from daily sight-reading. Toggle <strong>Weekly</strong> in Warm-Up once a week.</p>';
+      '<p class="caption">Fixed weekly passage — separate from daily sight-reading. Use <strong>Weekly Benchmark passage</strong> below once a week.</p>';
     return;
   }
 
@@ -1247,7 +1311,40 @@ function renderTransferAndBenchmark() {
     "</svg>";
 }
 
+async function renderScorecardReadinessHero() {
+  const hero = $("scorecard-readiness-hero");
+  const when = $("scorecard-readiness-when");
+  if (!hero) return;
+  let latest = null;
+  try {
+    const takes = await store.getAll("takes");
+    latest = takes
+      .filter((t) => t && t.readiness && t.createdAt)
+      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""))[0] || null;
+  } catch {}
+  const inSession = [state.warmupTake, state.take1, state.take2].filter(Boolean).sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""))[0];
+  if (inSession && (!latest || (inSession.createdAt || "") >= (latest.createdAt || ""))) latest = inSession;
+  if (!latest || !latest.readiness) {
+    hero.innerHTML = '<p class="caption">No scored take yet. Finish a Warm-Up to see your Overall Readiness Score (0–100).</p>';
+    if (when) when.textContent = "";
+    return;
+  }
+  const r = latest.readiness;
+  const slotLabel = latest.slot === "warmup" ? (latest.isBenchmark ? "Weekly Benchmark" : "Warm-Up") : latest.slot === "take2" ? "Drill · Take 2" : "Drill · Take 1";
+  if (when) when.textContent = slotLabel;
+  const num = r.score !== null ? String(r.score) : "—";
+  hero.innerHTML =
+    '<div class="verdict-score-line">' +
+      '<span class="verdict-score-num">' + num + "</span>" +
+      '<span class="verdict-score-denom">/ 100</span>' +
+      '<span class="verdict-score-sep" aria-hidden="true">·</span>' +
+      '<span class="verdict-badge verdict-badge-' + r.badgeTone + '">' + badgeIconSvg(r.badgeTone) + "<span>" + escapeHtml(r.verdictLabel) + "</span></span>" +
+    "</div>" +
+    '<p class="verdict-note">' + escapeHtml(r.note || "") + "</p>";
+}
+
 function renderScorecard() {
+  renderScorecardReadinessHero();
   renderTransferAndBenchmark();
 
   const latest = state.take2 || state.take1 || state.warmupTake;
@@ -1518,15 +1615,20 @@ function bindEvents() {
     applyCuesClass();
   });
 
+  // Weekly Benchmark lives in 3 Scorecard (out of accidental tap reach). Session-only; never persisted.
   $("btn-benchmark-toggle").addEventListener("click", () => {
-    if (state.recording) return;
+    if (state.recording || state.countdownActive) return;
     state.benchmarkMode = !state.benchmarkMode;
     if (!state.benchmarkMode) {
-      state.currentPassage = selectNextPassage(state.passageHistory, Date.now(), []);
+      state.currentPassage = pickFreshPassage();
     }
     renderWarmupPassage();
     setWarmupView("ready");
+    setMode("warmup");
   });
+
+  $("btn-shuffle").addEventListener("click", () => shufflePassage());
+  $("btn-exit-benchmark").addEventListener("click", () => shufflePassage());
 
   const toggleAutoStop = () => {
     state.autoStop = !state.autoStop;
@@ -1555,6 +1657,16 @@ function bindEvents() {
     } else if (state.recording && state.activeSlot === "warmup") {
       finishRecording();
     } else {
+      // v3.1: every new take after a finished one gets a fresh random passage.
+      if (state.passageConsumed) {
+        state.passageConsumed = false;
+        if (!state.benchmarkMode) {
+          const prevId = state.warmupTake && state.warmupTake.passageId ? state.warmupTake.passageId : null;
+          state.currentPassage = pickFreshPassage(prevId ? [prevId] : []);
+          renderWarmupPassage();
+        }
+      }
+      if (state.warmupInVerdict) setWarmupView("ready");
       beginRecording("warmup");
     }
   });
@@ -1718,7 +1830,8 @@ window.__speechCoachTest = {
   },
   triggerFreshRetake() {
     const prevId = state.currentPassage ? state.currentPassage.id : null;
-    state.currentPassage = selectNextPassage(state.passageHistory, Date.now(), prevId ? [prevId] : []);
+    state.benchmarkMode = false;
+    state.currentPassage = pickFreshPassage(prevId ? [prevId] : []);
     renderWarmupPassage();
     setWarmupView("ready");
     return state.currentPassage.id;
@@ -1734,6 +1847,8 @@ window.__speechCoachTest = {
       cuesOn: state.cuesOn,
       autoStop: state.autoStop,
       benchmarkMode: state.benchmarkMode,
+      passagePill: ($("passage-pill") || {}).textContent || null,
+      countdownActive: state.countdownActive,
       passageId: state.currentPassage ? state.currentPassage.id : null,
       warmupInVerdict: state.warmupInVerdict,
       drillInVerdict: state.drillInVerdict,
@@ -1776,7 +1891,11 @@ async function init() {
   state.benchmarkHistory = await store.getBenchmarkHistory();
   state.dailyProgress = await store.getDailyProgress(todayKey());
 
-  state.currentPassage = selectNextPassage(state.passageHistory, Date.now(), []);
+  // v3.1: every page load = Fresh Randomized Warm-Up (never the passage last shown, 14-day cooldown).
+  state.benchmarkMode = false;
+  const lastShown = loadLastShownPassage();
+  state.lastShownPassageId = lastShown;
+  state.currentPassage = selectNextPassage(state.passageHistory, Date.now(), lastShown ? [lastShown] : []);
 
   document.querySelectorAll(".pace-btn").forEach((b) => {
     b.setAttribute("aria-pressed", Number(b.getAttribute("data-wpm")) === state.pacerWpm ? "true" : "false");
