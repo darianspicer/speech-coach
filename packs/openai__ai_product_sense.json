@@ -1,0 +1,138 @@
+{
+  "schema_version": "4.0",
+  "pack_id": "openai__ai_product_sense",
+  "pack_version": "1.0.0",
+  "company": {
+    "id": "openai",
+    "display_name": "OpenAI",
+    "family": "frontier_ai_labs",
+    "disclaimer": "Public-Signal Rubric Proxy — independent prep calibrated to publicly discussed interview styles, not affiliated with or endorsed by OpenAI. Not an official score."
+  },
+  "interview_track": {
+    "id": "ai_product_sense",
+    "display_name": "AI Product Sense + Live Build (framing)"
+  },
+  "status": "preview",
+  "last_verified": "2026-12-19",
+  "ttl_days": 90,
+  "next_review_due": "2027-03-19",
+  "verified_by": "Sage",
+  "sources": [
+    {
+      "title": "OpenAI Interview Guide",
+      "url": "https://openai.com/interview-guide/",
+      "published": "2026-12-19",
+      "accessed": "2026-12-19"
+    },
+    {
+      "title": "Aakash Gupta OpenAI PM Interview",
+      "url": "https://www.aakashg.com/openai-pm-interview/",
+      "published": "2026-10-17",
+      "accessed": "2026-12-19"
+    },
+    {
+      "title": "DataInterview OpenAI PM Guide",
+      "url": "https://www.datainterview.com/blog/openai-product-manager-interview",
+      "published": "2026-10-27",
+      "accessed": "2026-12-19"
+    }
+  ],
+  "criteria": [
+    {
+      "id": "structure_first",
+      "name": "Structure First (First 20s)",
+      "layer": "rubric_self_check",
+      "weight": 0.2,
+      "strong_signal": "States the answer structure in the first ~20 seconds on an under-specified prompt",
+      "ding_signal": "Waits for the interviewer to narrow scope",
+      "self_check": "Did I state my structure up front before diving into details?",
+      "evidence": {
+        "status": "Verified",
+        "source": "Aakash Gupta Oct 17, 2026; DataInterview Oct 27, 2026",
+        "verified_on": "2026-12-19"
+      }
+    },
+    {
+      "id": "model_vs_product",
+      "name": "Model vs. Product Safeguard Split",
+      "layer": "rubric_self_check",
+      "weight": 0.2,
+      "strong_signal": "Separates current model capability from product safeguards and human review",
+      "ding_signal": "Treats model output as reliable by default",
+      "self_check": "Did I name what stays human and how errors surface to the user?",
+      "evidence": {
+        "status": "Verified",
+        "source": "OpenAI public prep synthesis Dec 19, 2026",
+        "verified_on": "2026-12-19"
+      }
+    },
+    {
+      "id": "evals_and_metrics",
+      "name": "Metrics Triad & Offline/Online Evals",
+      "layer": "rubric_self_check",
+      "weight": 0.25,
+      "strong_signal": "Names hero + supporting + counter metric; pairs offline eval set with online launch bar",
+      "ding_signal": "Single vanity metric or hand-waving evals",
+      "self_check": "Did I pair an offline eval bar with a live counter-metric?",
+      "evidence": {
+        "status": "Verified",
+        "source": "Aakash Gupta Oct 17, 2026",
+        "verified_on": "2026-12-19"
+      }
+    },
+    {
+      "id": "build_story",
+      "name": "Hands-On Build Depth",
+      "layer": "rubric_self_check",
+      "weight": 0.15,
+      "strong_signal": "Names own contribution, one technical trade-off, and how failures were measured",
+      "ding_signal": "Lists tools used without personal ownership",
+      "self_check": "Did I state what I personally built, where it failed, and how I measured it?",
+      "evidence": {
+        "status": "Inferred",
+        "source": "Limited PM-specific build deep-dive reports (Sage §4.5)",
+        "verified_on": "2026-12-19"
+      }
+    },
+    {
+      "id": "delivery",
+      "name": "Executive Delivery & Closes",
+      "layer": "acoustic_on_device",
+      "weight": 0.2,
+      "strong_signal": "135–155 WPM, downward closes on ship/hold calls, deliberate pauses before trade-offs",
+      "ding_signal": "Hedging uptalk on the decision; rushed >170 WPM",
+      "self_check": "Measured automatically on device.",
+      "evidence": {
+        "status": "Verified",
+        "source": "Speech Coach on-device DSP",
+        "verified_on": "2026-12-19"
+      }
+    }
+  ],
+  "prompts": [
+    {
+      "id": "oa-1",
+      "title": "Capability Under a Trust Constraint",
+      "text": "A new model can reliably read long contracts. Design the first feature you'd ship for in-house legal teams, and say what you would not automate.",
+      "origin": "synthesized",
+      "ip_check": "no scraped text",
+      "close_target": "So the first release drafts clause summaries with a citation on every claim, keeps final review with the lawyer, and ships only if unsupported claims stay under the bar we set offline."
+    },
+    {
+      "id": "oa-2",
+      "title": "Offline Gain, Online Doubt",
+      "text": "An offline eval says the new summarizer is better, but users are editing summaries more after launch. How do you decide whether to keep it?",
+      "origin": "synthesized",
+      "ip_check": "no scraped text",
+      "close_target": "Land on the eval-mix check, the guardrail metric, and the rollback decision rule."
+    },
+    {
+      "id": "oa-3",
+      "title": "What Have You Built? Deep Dive",
+      "text": "Walk me through something you built with an AI model. What did you build, where did it fail, and how did you know?",
+      "origin": "synthesized",
+      "ip_check": "no scraped text",
+      "close_target": "Close with the failure mode you caught, the eval bar you added, and what changed."
+    }
+  ]
+}

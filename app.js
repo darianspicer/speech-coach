@@ -15,7 +15,17 @@ import {
   COUNTDOWN_SPEAK_MS
 } from "./drills.js";
 import { analyzeAudio, analyzeTranscriptText, computeReadinessScore, AutoStopDetector } from "./dsp.js";
-import { SpeechRecorder, encodeWavBlob, isSpeechRecognitionSupported } from "./recorder.js";
+import { SpeechRecorder, encodeWavBlob, encodePcm16kWav, ClipPlayer, isSpeechRecognitionSupported } from "./recorder.js";
+import {
+  DEFAULT_PACK_ID,
+  INTERVIEW_TRACKS,
+  COMPANIES,
+  FALLBACK_GENERAL_PACK,
+  computeFreshness,
+  loadManifest,
+  loadPackById,
+  buildPillLabel
+} from "./packs.js";
 import { store, loadPrefs, savePrefs, loadLastShownPassage, saveLastShownPassage, DEFAULT_PACER_WPM, PACER_WPM_OPTIONS } from "./storage.js";
 
 const $ = (id) => document.getElementById(id);
@@ -25,7 +35,7 @@ const state = {
   mode: "warmup",
   weekday: "mon",
   isWeekend: false,
-  pacerWpm: 140,
+  pacerWpm: 130,
   cuesOn: true,
   autoStop: true,
   transcriptOptIn: false,
@@ -68,6 +78,29 @@ const state = {
   // Verdict view flags (State D)
   warmupInVerdict: false,
   drillInVerdict: false,
+  drillView: "ready", // ready | verdict | redo-ready | redo-result | compare
+
+  // v4.0 Modular Company x Track Engine
+  manifest: null,
+  activePackId: DEFAULT_PACK_ID,
+  activePack: FALLBACK_GENERAL_PACK,
+  activeFreshness: computeFreshness(FALLBACK_GENERAL_PACK),
+  activePromptIdx: 0,
+  packFallbackNote: null,
+  calibSheetOpen: false,
+  calibTab: "track", // track | company
+  calibDraftCompany: "general",
+  calibDraftTrack: "product_sense",
+
+  // v4.0 Annotated Waveform, 15s Close Redo, and Compact Compare
+  selectedPinIdx: 0,
+  closeRedoTake: null,
+  closeRedoKept: false,
+  redoTargetClause: null,
+  redoTargetPin: null,
+  redoCountdownSec: 15,
+  compareMode: "close", // close | full
+  compareSelected: "take2", // take1 | take2
 
   // Current session takes
   sessionId: "sess-" + Date.now(),
@@ -90,7 +123,8 @@ const state = {
 
 const recorder = new SpeechRecorder({
   onFrame: handleLiveFrame,
-  onInterrupted: handleRecordingInterrupted
+  onInterrupted: handleRecordingInterrupted,
+  onLiveDead: handleLiveDead
 });
 
 function cssVar(name) {
@@ -124,11 +158,38 @@ function trackUrl(blob) {
   return url;
 }
 
-function stopActiveAudio() {
+function revokeTrackedUrls() {
+  while (state.objectUrls.length) {
+    const u = state.objectUrls.pop();
+    try { URL.revokeObjectURL(u); } catch {}
+  }
+}
+
+function stopActiveNativeAudio() {
   if (state.activeAudio) {
     try { state.activeAudio.pause(); } catch {}
     state.activeAudio = null;
   }
+  document.querySelectorAll("audio").forEach((el) => {
+    try { if (!el.paused) el.pause(); } catch {}
+  });
+}
+
+const clipPlayer = new ClipPlayer({
+  getAudioContext: () => recorder.audioCtx,
+  onStopExternal: stopActiveNativeAudio,
+  onStateChange: ({ playing, key }) => {
+    document.querySelectorAll("[data-play-tag]").forEach((btn) => {
+      const tag = btn.getAttribute("data-play-tag");
+      const defaultLabel = btn.getAttribute("data-label") || "▶ Play";
+      btn.textContent = playing && key === tag ? "■ Stop" : defaultLabel;
+    });
+  }
+});
+
+function stopActiveAudio() {
+  clipPlayer.stop();
+  stopActiveNativeAudio();
 }
 
 function prefersReducedMotion() {
@@ -151,16 +212,17 @@ export function estimateSyllables(word) {
 
 function getPacerTimeline() {
   const passage = state.currentPassage || WARMUP_PASSAGES[0];
-  const words = passage.paragraph.split(/\s+/);
+  const words = passage.paragraph.split(/\s+/).filter(Boolean);
   const baseMsPerWord = 60000 / state.pacerWpm;
 
+  // v4.0 calibrated pacing: keep inter-beat highlight aligned with selected WPM (no 156 WPM sprint)
+  // while reserving balanced breathing time at sentence line-breaks and mid-sentence • • beats.
   const rawWeights = words.map((w) => {
     const syl = estimateSyllables(w);
-    let weight = 0.62 + syl * 0.25;
-    // v3.1: longer breathing beat at sentence closes so the pacer doesn't rush into the next sentence
-    if (/[.!?]["')\]]?$/.test(w)) weight += 1.6;
-    else if (/[;—:]["')\]]?$/.test(w)) weight += 0.56;
-    else if (/[,]["')\]]?$/.test(w)) weight += 0.36;
+    let weight = 0.72 + syl * 0.18;
+    if (/[.!?]["')\]]?$/.test(w)) weight += 0.55;
+    else if (/[;—:]["')\]]?$/.test(w)) weight += 0.22;
+    else if (/[,]["')\]]?$/.test(w)) weight += 0.14;
     return weight;
   });
 
@@ -410,16 +472,51 @@ function shufflePassage() {
   announce("New random passage: " + passagePillLabel(state.currentPassage, false));
 }
 
+function renderCalibrationPill() {
+  const pillLabel = $("calib-pill-label");
+  const flagEl = $("calib-pill-flag");
+  if (!pillLabel || !flagEl || !state.activePack) return;
+  const fr = state.activeFreshness || computeFreshness(state.activePack);
+  pillLabel.textContent = buildPillLabel(state.activePack, fr);
+  flagEl.className = "calib-flag";
+  if (fr.isAging) {
+    flagEl.textContent = fr.badgeLabel;
+    flagEl.classList.add("calib-flag-aging");
+  } else if (fr.isPreview) {
+    flagEl.textContent = fr.badgeLabel;
+    flagEl.classList.add("calib-flag-preview");
+  } else if (state.packFallbackNote) {
+    flagEl.textContent = "Using General";
+    flagEl.classList.add("calib-flag-preview");
+  } else {
+    flagEl.textContent = "";
+    flagEl.classList.add("hidden");
+  }
+}
+
+function getCurrentPackPrompt() {
+  const prompts = (state.activePack && state.activePack.prompts) || [];
+  if (!prompts.length) {
+    const drill = DRILLS[state.weekday] || DRILLS.mon;
+    return { id: "default", title: drill.drillCategory, text: drill.defaultPrompt };
+  }
+  const idx = state.activePromptIdx % prompts.length;
+  return prompts[idx];
+}
+
 function renderDrillPromptHeader() {
-  const drill = DRILLS[state.weekday] || DRILLS.mon;
   $("day-select").value = state.weekday;
+  renderCalibrationPill();
+  const prompt = getCurrentPackPrompt();
   const baseScore = state.dailyProgress.warmupScore;
   const baselineText = baseScore !== null
-    ? "Baseline: Warm-Up " + baseScore
-    : "Baseline: not calibrated — Warm-Up first";
-  $("drill-category").textContent = "Drill · " + drill.drillCategory + " · " + baselineText;
+    ? "Warm-Up " + baseScore
+    : "Warm-Up optional";
+  const trackName = (state.activePack && state.activePack.interview_track && state.activePack.interview_track.display_name) || "Product Sense";
+  $("drill-category").textContent = trackName + " · " + baselineText;
 
-  const promptText = state.customPrompts[state.weekday] || drill.defaultPrompt;
+  const customKey = state.activePackId + ":" + prompt.id;
+  const promptText = state.customPrompts[customKey] || prompt.text;
   $("drill-prompt-display").textContent = promptText;
   $("drill-prompt-input").value = promptText;
 }
@@ -597,6 +694,16 @@ async function handleRecordingInterrupted() {
   await finishRecording({ interruptedNotice: true });
 }
 
+function handleLiveDead() {
+  if (!state.recording) return;
+  const isWarmup = state.activeSlot === "warmup";
+  const statusEl = isWarmup ? $("warmup-rec-status") : $("drill-status");
+  if (statusEl) {
+    statusEl.textContent = "Recording · Tap Stop when done";
+  }
+  announce("Auto-stop unavailable on this mic stream. Tap Stop when done.");
+}
+
 // ==========================================================================
 // Dock & Stage State Views (A Ready / B Recording / C Analyzing / D Verdict)
 // ==========================================================================
@@ -604,6 +711,7 @@ function setWarmupView(view) {
   const stage = $("warmup-stage");
   const isVerdict = view === "verdict";
   const isRec = view === "recording" || view === "analyzing";
+  const isReady = !isVerdict && !isRec;
   state.warmupInVerdict = isVerdict;
 
   if (stage) {
@@ -615,6 +723,9 @@ function setWarmupView(view) {
   $("warmup-reading-wrap").classList.toggle("hidden", isVerdict);
   $("warmup-verdict").classList.toggle("hidden", !isVerdict);
 
+  const wCuesBtn = $("btn-warmup-cues-help");
+  if (wCuesBtn) wCuesBtn.classList.toggle("hidden", !isReady);
+
   $("warmup-controls-ready").classList.toggle("hidden", isRec || isVerdict);
   $("warmup-controls-rec").classList.toggle("hidden", !isRec);
   $("warmup-controls-verdict").classList.toggle("hidden", !isVerdict);
@@ -624,36 +735,61 @@ function setWarmupView(view) {
 }
 
 function setDrillView(view) {
+  stopActiveAudio();
   const stage = $("drill-stage");
+  state.drillView = view;
+  const isReady = view === "ready";
+  const isPromptStage = view === "ready" || view === "recording";
   const isVerdict = view === "verdict";
+  const isRedo = view === "redo-ready" || view === "redo-result";
+  const isCompare = view === "compare";
   state.drillInVerdict = isVerdict;
 
+  // Calibration bar & prompt stay visible on Ready & Recording ONLY; hidden on Verdict, Redo, Compare
+  const calibBar = $("drill-calib-bar");
+  if (calibBar) calibBar.classList.toggle("hidden", !isPromptStage);
+  const calibPill = $("btn-calib-pill");
+  if (calibPill) calibPill.setAttribute("aria-disabled", view === "recording" ? "true" : "false");
+
+  const dCuesBtn = $("btn-drill-cues-help");
+  if (dCuesBtn) dCuesBtn.classList.toggle("hidden", !isReady);
+
   if (stage) {
-    stage.classList.toggle("is-verdict", isVerdict);
-    if (isVerdict) stage.scrollTop = 0;
+    stage.classList.toggle("is-verdict", !isPromptStage);
+    stage.scrollTop = 0;
   }
 
-  $("drill-prompt-wrap").classList.toggle("hidden", isVerdict);
+  $("drill-prompt-wrap").classList.toggle("hidden", !isPromptStage);
   $("drill-verdict").classList.toggle("hidden", !isVerdict);
-  $("drill-cta-single").classList.toggle("hidden", isVerdict);
-  $("drill-cta-pair").classList.toggle("hidden", !isVerdict);
+  $("drill-redo").classList.toggle("hidden", !isRedo);
+  $("drill-compare").classList.toggle("hidden", !isCompare);
+
+  // Default CTA visibility (overridden by verdict/redo/compare renderers as needed)
+  $("drill-cta-single").classList.toggle("hidden", !(isPromptStage || view === "redo-ready"));
+  $("drill-cta-pair").classList.toggle("hidden", !(view === "redo-result" || isCompare));
+  $("drill-cta-trio").classList.add("hidden");
 }
 
 function startTimerLoop(slot) {
   if (state.timerInterval) clearInterval(state.timerInterval);
-  const maxSec = slot === "warmup" ? 120 : 180;
+  const maxSec = slot === "warmup" ? 120 : slot === "closeRedo" ? 15 : 180;
   state.timerInterval = setInterval(() => {
     const elapsed = (performance.now() - state.recStartMs) / 1000;
     if (slot === "warmup") {
       $("warmup-rec-timer").textContent = formatTime(elapsed);
       $("warmup-timer").textContent = formatTime(Math.max(0, maxSec - elapsed));
+    } else if (slot === "closeRedo") {
+      const left = Math.max(0, Math.ceil(maxSec - elapsed));
+      state.redoCountdownSec = left;
+      $("drill-timer").textContent = formatTime(elapsed);
+      updateRedoCountdownRing(elapsed, maxSec);
     } else {
       $("drill-timer").textContent = formatTime(elapsed);
     }
     if (elapsed >= maxSec) {
       finishRecording({ autoStopped: true });
     }
-  }, 200);
+  }, 150);
 }
 
 function updateCtaButtons() {
@@ -669,12 +805,12 @@ function updateCtaButtons() {
 
   if (state.recording) {
     if (state.activeSlot === "warmup") {
-      wBtn.textContent = "Stop";
+      wBtn.textContent = "■ Stop";
       wBtn.classList.add("is-recording");
       wBtn.disabled = false;
       dBtn.disabled = true;
     } else {
-      dBtn.textContent = "Stop";
+      dBtn.textContent = "■ Stop";
       dBtn.classList.add("is-recording");
       dBtn.disabled = false;
       wBtn.disabled = true;
@@ -775,6 +911,13 @@ function markRecordingStarted(slot) {
       : "Recording · tap Stop when done";
     $("warmup-rec-timer").textContent = "0:00";
     startPacerRaf();
+  } else if (slot === "closeRedo") {
+    state.autoStopDetector = new AutoStopDetector({ mode: "drill", silenceTriggerSec: 2.2, hardCapSec: 15 });
+    state.redoCountdownSec = 15;
+    renderRedoRecordingView();
+    $("drill-status").textContent = state.autoStop
+      ? "Close redo · auto-stop 2.2s"
+      : "Close redo · tap Stop when done";
   } else {
     state.autoStopDetector = new AutoStopDetector({ mode: "drill" });
     setDrillView("recording");
@@ -906,6 +1049,18 @@ async function processCapturedAudio(slot, capture, { interruptedNotice = false, 
     ? analyzeTranscriptText(transcriptText, isWarmup ? passage.paragraph : "")
     : null;
 
+  const wavBlob = encodePcm16kWav(capture.samples, capture.sampleRate) || capture.blob;
+  const fr = state.activeFreshness || computeFreshness(state.activePack);
+  const packSnapshot = state.activePack
+    ? {
+        pack_id: state.activePack.pack_id,
+        company_name: state.activePack.company.display_name,
+        track_name: state.activePack.interview_track.display_name,
+        last_verified: state.activePack.last_verified,
+        effective_state: fr.effectiveState
+      }
+    : null;
+
   const take = {
     id: "take-" + slot + "-" + Date.now(),
     sessionId: state.sessionId,
@@ -918,6 +1073,10 @@ async function processCapturedAudio(slot, capture, { interruptedNotice = false, 
     mimeType: capture.mimeType,
     bytes: capture.blob ? capture.blob.size : 0,
     blob: capture.blob,
+    wavBlob,
+    packSnapshot,
+    clauses: metrics.clauses || [],
+    closeRedoOf: slot === "closeRedo" && state.redoTargetClause ? { clauseId: state.redoTargetClause.id } : null,
     completedReadAloud: isWarmup,
     transcriptText,
     transcriptStatus: capture.transcriptStatus,
@@ -925,6 +1084,9 @@ async function processCapturedAudio(slot, capture, { interruptedNotice = false, 
     metrics,
     readiness
   };
+  if (wavBlob) {
+    clipPlayer.preload(take.id, wavBlob).catch(() => {});
+  }
 
   try {
     await store.saveTake(take);
@@ -971,8 +1133,14 @@ async function processCapturedAudio(slot, capture, { interruptedNotice = false, 
 
     state.passageConsumed = true;
     renderWarmupVerdict();
+  } else if (slot === "closeRedo") {
+    state.closeRedoTake = take;
+    renderRedoResultView();
   } else if (slot === "take1") {
     state.take1 = take;
+    state.closeRedoTake = null;
+    state.closeRedoKept = false;
+    state.selectedPinIdx = 0;
     if (readiness.score !== null) {
       const prevBest = state.dailyProgress.bestDrillScore;
       state.dailyProgress.bestDrillScore = prevBest === null ? readiness.score : Math.max(prevBest, readiness.score);
@@ -1170,78 +1338,833 @@ function renderWarmupVerdict() {
   ensureZeroScrollVerdict($("warmup-stage"), el);
 }
 
+// ==========================================================================
+// Speech Coach v4.0 — Annotated Waveform, 15s Close Redo, Compare & Sheet
+// ==========================================================================
+
+function formatMsClock(ms) {
+  const s = Math.max(0, Math.round((ms || 0) / 1000));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return m + ":" + String(r).padStart(2, "0");
+}
+
+function drawWaveformCanvas(canvas, waveformBins, pins = [], selectedPinIdx = 0, unreliable = false) {
+  if (!canvas) return;
+  const dpr = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+  const rect = canvas.getBoundingClientRect();
+  const w = Math.max(240, Math.round(rect.width || 340));
+  const h = Math.max(32, Math.round(rect.height || 60));
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.scale(dpr, dpr);
+
+  const bgColor = cssVar("--sc-bg-canvas") || "";
+  const barColor = cssVar("--sc-meter-trace") || "";
+  const baseColor = cssVar("--sc-text-secondary") || "";
+  const accentColor = cssVar("--sc-accent") || "";
+
+  ctx.fillStyle = bgColor;
+  ctx.fillRect(0, 0, w, h);
+
+  const midY = Math.round(h / 2);
+  ctx.strokeStyle = baseColor;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, midY + 0.5);
+  ctx.lineTo(w, midY + 0.5);
+  ctx.stroke();
+
+  if (unreliable || !waveformBins || !waveformBins.peaks || !waveformBins.peaks.length) {
+    return;
+  }
+
+  const peaks = waveformBins.peaks;
+  const maxPk = Math.max(0.08, ...peaks);
+  const barCount = Math.min(90, Math.max(24, Math.floor(w / 4)));
+  const step = peaks.length / barCount;
+  const barW = Math.max(1.5, (w / barCount) * 0.58);
+
+  ctx.fillStyle = barColor;
+  for (let i = 0; i < barCount; i++) {
+    const p0 = Math.floor(i * step);
+    const p1 = Math.max(p0 + 1, Math.floor((i + 1) * step));
+    let pk = 0;
+    for (let j = p0; j < p1 && j < peaks.length; j++) {
+      if (peaks[j] > pk) pk = peaks[j];
+    }
+    const norm = Math.min(1, pk / maxPk);
+    const barH = Math.max(2, norm * (h - 10));
+    const x = (i + 0.5) * (w / barCount) - barW / 2;
+    ctx.fillRect(x, midY - barH / 2, barW, barH);
+  }
+
+  // Draw vertical pin ticks at exact timestamps
+  const durMs = Math.max(1000, waveformBins.durationMs || 1000);
+  pins.forEach((pin, idx) => {
+    const frac = Math.max(0.02, Math.min(0.98, (pin.atMs || 0) / durMs));
+    const x = Math.round(frac * w) + 0.5;
+    const isSel = idx === selectedPinIdx;
+    ctx.save();
+    ctx.strokeStyle = isSel ? accentColor : baseColor;
+    ctx.lineWidth = isSel ? 2 : 1.25;
+    if (!isSel) ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(x, 2);
+    ctx.lineTo(x, h - 2);
+    ctx.stroke();
+    ctx.restore();
+  });
+}
+
+function drawMiniWaveform(canvas, waveformBins, closeWindow = null, mode = "close") {
+  if (!canvas || !waveformBins || !waveformBins.peaks || !waveformBins.peaks.length) return;
+  const dpr = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+  const rect = canvas.getBoundingClientRect();
+  const w = Math.max(100, Math.round(rect.width || 160));
+  const h = Math.max(24, Math.round(rect.height || 32));
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.scale(dpr, dpr);
+
+  let peaks = waveformBins.peaks;
+  if (mode === "close" && closeWindow && waveformBins.binMs) {
+    const i0 = Math.max(0, Math.floor((closeWindow.startMs || 0) / waveformBins.binMs));
+    const i1 = Math.min(peaks.length, Math.ceil((closeWindow.endMs || waveformBins.durationMs) / waveformBins.binMs));
+    if (i1 > i0 + 2) peaks = peaks.slice(i0, i1);
+  }
+  const maxPk = Math.max(0.08, ...peaks);
+  const barCount = Math.min(48, Math.max(16, Math.floor(w / 3.5)));
+  const step = peaks.length / barCount;
+  const barW = Math.max(1.5, (w / barCount) * 0.55);
+  const midY = h / 2;
+
+  ctx.fillStyle = cssVar("--sc-meter-trace") || "";
+  for (let i = 0; i < barCount; i++) {
+    const p0 = Math.floor(i * step);
+    const p1 = Math.max(p0 + 1, Math.floor((i + 1) * step));
+    let pk = 0;
+    for (let j = p0; j < p1 && j < peaks.length; j++) {
+      if (peaks[j] > pk) pk = peaks[j];
+    }
+    const barH = Math.max(2, Math.min(1, pk / maxPk) * (h - 6));
+    const x = (i + 0.5) * (w / barCount) - barW / 2;
+    ctx.fillRect(x, midY - barH / 2, barW, barH);
+  }
+}
+
+function buildClusteredPins(pins, durMs, cardWidthPx = 340) {
+  if (!pins || !pins.length) return [];
+  const safeDur = Math.max(1000, durMs || 1000);
+  const minEdgePx = 22;
+  const maxEdgePx = Math.max(minEdgePx + 10, cardWidthPx - 22);
+  const clusters = [];
+
+  for (let i = 0; i < pins.length; i++) {
+    const pin = pins[i];
+    const rawX = Math.max(minEdgePx, Math.min(maxEdgePx, ((pin.atMs || 0) / safeDur) * cardWidthPx));
+    const last = clusters[clusters.length - 1];
+    if (last && Math.abs(rawX - last.xPx) < 44) {
+      last.indices.push(i);
+    } else {
+      clusters.push({ xPx: rawX, indices: [i], primaryPin: pin });
+    }
+  }
+  return clusters;
+}
+
+function renderRubricSelfCheckHtml() {
+  const criteria = (state.activePack && state.activePack.criteria) || [];
+  const fr = state.activeFreshness || computeFreshness(state.activePack);
+  const checks = criteria.filter((c) => c.layer === "rubric_self_check");
+  if (!checks.length) return "";
+  const previewNote = fr.isPreview
+    ? '<p class="caption"><strong>Rubric in verification</strong> · ' + escapeHtml(state.activePack.company.disclaimer) + "</p>"
+    : '<p class="caption">' + escapeHtml(state.activePack.company.disclaimer) + "</p>";
+  const items = checks
+    .map(
+      (c) =>
+        '<label class="rubric-selfcheck-item">' +
+          '<input type="checkbox" />' +
+          '<span><strong>' + escapeHtml(c.name) + ":</strong> " + escapeHtml(c.self_check) + "</span>" +
+        "</label>"
+    )
+    .join("");
+  return '<div class="rubric-selfcheck-list">' + previewNote + items + "</div>";
+}
+
 function renderDrillVerdict(which) {
   const take = which === "take2" ? state.take2 : state.take1;
   if (!take) {
     setDrillView("ready");
     return;
   }
+
+  revokeTrackedUrls();
   const r = take.readiness;
+  const m = take.metrics;
+  const pins = m.reliable && Array.isArray(m.pins) ? m.pins : [];
+  const fr = state.activeFreshness || computeFreshness(state.activePack);
+
+  if (state.selectedPinIdx >= pins.length) state.selectedPinIdx = 0;
+
   const kicker = which === "take2"
     ? "Drill · Take 2 — improved rep"
     : "Drill · Take 1 — unscripted baseline";
 
   let deltaHtml = "";
-  const wuScore = state.dailyProgress.warmupScore;
-  if (r.score !== null && wuScore !== null) {
-    const diff = r.score - wuScore;
+  if (which === "take2" && state.take1 && state.take1.readiness.score !== null && r.score !== null) {
+    const d = r.score - state.take1.readiness.score;
+    const sign = d >= 0 ? "+" : "−";
+    deltaHtml = '<span class="verdict-delta">vs Take 1 ' + sign + Math.abs(d) + "</span>";
+  } else if (state.dailyProgress.warmupScore !== null && r.score !== null) {
+    const diff = r.score - state.dailyProgress.warmupScore;
     const sign = diff >= 0 ? "+" : "−";
     deltaHtml = '<span class="verdict-delta">vs Warm-Up ' + sign + Math.abs(diff) + "</span>";
   }
 
-  let subline = "";
-  let extraDetailsHtml = "";
-  if (which === "take2" && state.take1 && state.take1.readiness && state.take1.readiness.score !== null && r.score !== null) {
-    const d = r.score - state.take1.readiness.score;
-    const sign = d >= 0 ? "+" : "−";
-    subline = "Take 1 " + state.take1.readiness.score + " → Take 2 " + r.score + " (" + sign + Math.abs(d) + ")";
-    extraDetailsHtml =
-      '<p class="caption"><strong>Take 1 playback</strong></p>' +
-      '<audio controls src="' + trackUrl(state.take1.blob) + '" aria-label="Take 1 playback"></audio>';
+  const scoreDisplay = r.score !== null ? String(r.score) : "—";
+  const heroLabel = r.score !== null ? r.score + " / 100 · " + r.verdictLabel : "Unscored · " + r.verdictLabel;
+
+  // Tucked 4 v3.1 metric tiles inside Acoustic details (Iris C1)
+  const tilesHtml = r.tiles
+    .map(
+      (t) =>
+        '<div class="verdict-tile">' +
+          '<div class="verdict-tile-head">' +
+            '<span class="verdict-tile-label">' + escapeHtml(t.label) + "</span>" +
+            '<span class="tile-status tile-status-' + t.statusTone + '">' + escapeHtml(t.statusText) + "</span>" +
+          "</div>" +
+          '<span class="verdict-tile-copy">' + escapeHtml(t.copy) + "</span>" +
+        "</div>"
+    )
+    .join("");
+
+  // Waveform + pin rail
+  const durMs = (m.waveformBins && m.waveformBins.durationMs) || Math.round((m.durationSec || 1) * 1000);
+  const clusters = buildClusteredPins(pins, durMs, 340);
+  const pinRailHtml = clusters
+    .map((cl) => {
+      const activeInCluster = cl.indices.includes(state.selectedPinIdx);
+      const displayIdx = activeInCluster ? state.selectedPinIdx : cl.indices[0];
+      const pin = pins[displayIdx];
+      const leftPct = Math.max(7, Math.min(93, (cl.xPx / 340) * 100));
+      const tagText = cl.indices.length > 1 ? pin.glyph + String(cl.indices.length) : pin.glyph;
+      const aria = pin.kind + " at " + pin.timeLabel + ". Play from 2 seconds before";
+      return (
+        '<button class="waveform-pin-btn" type="button" data-pin-idx="' + displayIdx + '" data-tone="' + pin.tone + '" ' +
+          'aria-pressed="' + (activeInCluster ? "true" : "false") + '" aria-label="' + escapeHtml(aria) + '" ' +
+          'style="left:' + leftPct.toFixed(1) + '%">' +
+          '<span class="waveform-pin-tag">' + escapeHtml(tagText) + "</span>" +
+        "</button>"
+      );
+    })
+    .join("");
+
+  // Callout row
+  let calloutHtml = "";
+  const isRunOn = m.reliable && (m.clauses || []).filter((c) => c.valid).length === 1 && m.durationSec > 15;
+  if (!m.reliable) {
+    calloutHtml =
+      '<div class="waveform-callout-row">' +
+        '<div class="waveform-callout" role="status">— No moments flagged — audio could not be measured.</div>' +
+      "</div>";
+  } else if (pins.length === 0) {
+    calloutHtml =
+      '<div class="waveform-callout-row">' +
+        '<div class="waveform-callout waveform-callout-clean" role="status">✓ Clean delivery — 0 flagged moments</div>' +
+      "</div>";
+  } else {
+    const sel = pins[state.selectedPinIdx] || pins[0];
+    const kindLabel =
+      sel.kind === "trail-off"
+        ? "↘ Trail-off"
+        : sel.kind === "uptalk"
+        ? "▲ Uptalk"
+        : sel.kind === "rush"
+        ? "» Rush"
+        : "‖ Missing pause";
+    const fixedSuffix = state.closeRedoKept && (sel.kind === "trail-off" || sel.kind === "uptalk")
+      ? " → ✓ Fixed in redo"
+      : "";
+    const runOnNote = isRunOn ? " One continuous stretch — showing the final close." : "";
+    const showStep = pins.length > 1;
+    calloutHtml =
+      '<div class="waveform-callout-row">' +
+        (showStep ? '<button id="btn-pin-prev" class="pin-stepper-btn" type="button" aria-label="Previous flagged moment">◀</button>' : "") +
+        '<div id="waveform-callout-box" class="waveform-callout" role="status">' +
+          '<span>' + escapeHtml(kindLabel + " · " + (state.selectedPinIdx + 1) + "/" + pins.length + " · " + sel.timeLabel + fixedSuffix) + "</span>" +
+          '<span class="waveform-callout-sub">' + escapeHtml(sel.label + " · " + sel.coaching + runOnNote) + "</span>" +
+        "</div>" +
+        (showStep ? '<button id="btn-pin-next" class="pin-stepper-btn" type="button" aria-label="Next flagged moment">▶</button>' : "") +
+      "</div>";
   }
 
+  const fallbackHtml = state.packFallbackNote
+    ? '<p class="verdict-subline">' + escapeHtml(state.packFallbackNote) + "</p>"
+    : "";
+
+  const redoKeptHtml = state.closeRedoKept
+    ? '<p class="verdict-subline">Close redo kept · tap Compare to replay Take 1 vs Redo.</p>'
+    : "";
+
   const el = $("drill-verdict");
-  el.innerHTML = renderVerdictMarkup({ take, kicker, deltaHtml, subline, extraDetailsHtml });
-  bindVerdictPlayback(el);
+  el.innerHTML =
+    '<div class="verdict-top-row">' +
+      '<span class="verdict-kicker">' + escapeHtml(kicker) + "</span>" +
+      '<span class="provenance-pill">' + escapeHtml(fr.verdictProvenance) + "</span>" +
+    "</div>" +
+    fallbackHtml +
+    '<div class="verdict-hero verdict-hero-centered" role="group" aria-label="Overall Readiness Score: ' + escapeHtml(heroLabel) + '">' +
+      '<div class="verdict-score-line">' +
+        '<span class="verdict-score-num">' + scoreDisplay + "</span>" +
+        '<span class="verdict-score-denom">/ 100</span>' +
+        '<span class="verdict-score-sep" aria-hidden="true">·</span>' +
+        '<span class="verdict-badge verdict-badge-' + r.badgeTone + '">' +
+          badgeIconSvg(r.badgeTone) +
+          "<span>" + escapeHtml(r.verdictLabel) + "</span>" +
+        "</span>" +
+        deltaHtml +
+      "</div>" +
+    "</div>" +
+    '<p class="verdict-note">' + escapeHtml(r.note) + "</p>" +
+    redoKeptHtml +
+    '<div class="waveform-card" role="group" aria-label="Annotated waveform, ' + pins.length + ' flagged moments">' +
+      '<div class="waveform-canvas-wrap"><canvas id="drill-waveform-canvas" class="waveform-canvas"></canvas></div>' +
+      '<div class="waveform-pin-rail">' + pinRailHtml + "</div>" +
+    "</div>" +
+    calloutHtml +
+    '<div class="verdict-actions">' +
+      '<button id="btn-drill-play-full" class="btn-play-verdict" type="button" data-play-tag="drill-full" data-label="▶ Play">▶ Play</button>' +
+      '<details class="details-disclosure">' +
+        "<summary>Acoustic details</summary>" +
+        '<div class="details-body">' +
+          '<div class="verdict-tiles">' + tilesHtml + "</div>" +
+          renderRawMetricsGrid(take) +
+          renderRubricSelfCheckHtml() +
+        "</div>" +
+      "</details>" +
+    "</div>";
 
   setDrillView("verdict");
+  drawWaveformCanvas($("drill-waveform-canvas"), m.waveformBins, pins, state.selectedPinIdx, !m.reliable);
+
+  // Bind Play button (ClipPlayer PCM WAV, zero object URLs)
+  const playFullBtn = $("btn-drill-play-full");
+  if (playFullBtn) {
+    playFullBtn.addEventListener("click", () => {
+      if (clipPlayer.isPlaying("drill-full")) {
+        clipPlayer.stop();
+      } else {
+        clipPlayer.playRange({
+          key: take.id,
+          wavBlob: take.wavBlob || take.blob,
+          startSec: 0,
+          endSec: null,
+          playTag: "drill-full"
+        });
+      }
+    });
+  }
+
+  // Bind pin taps & steppers
+  const selectAndPlayPin = (idx) => {
+    if (!pins.length) return;
+    state.selectedPinIdx = (idx + pins.length) % pins.length;
+    const pin = pins[state.selectedPinIdx];
+    renderDrillVerdict(which);
+    announce(pin.kind + ", " + (state.selectedPinIdx + 1) + " of " + pins.length + ", at " + pin.timeLabel);
+    clipPlayer.playRange({
+      key: take.id,
+      wavBlob: take.wavBlob || take.blob,
+      startSec: (pin.playStartMs || 0) / 1000,
+      endSec: (pin.playEndMs || durMs) / 1000,
+      playTag: "pin-" + state.selectedPinIdx
+    });
+  };
+
+  el.querySelectorAll(".waveform-pin-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.getAttribute("data-pin-idx")) || 0;
+      selectAndPlayPin(idx);
+    });
+  });
+  const prevBtn = $("btn-pin-prev");
+  const nextBtn = $("btn-pin-next");
+  if (prevBtn) prevBtn.addEventListener("click", () => selectAndPlayPin(state.selectedPinIdx - 1));
+  if (nextBtn) nextBtn.addEventListener("click", () => selectAndPlayPin(state.selectedPinIdx + 1));
+
+  // Configure Dock: Trio when flagged close exists, Pair otherwise (Iris §5.2)
+  const hasFlaggedClose = m.reliable && pins.some((p) => p.kind === "trail-off" || p.kind === "uptalk");
   $("drill-status").textContent = (which === "take2" ? "Take 2" : "Take 1") + (take.autoStopped ? " · auto-stopped" : "");
   $("drill-timer").textContent = take.metrics.durationSec + "s";
 
-  const leftBtn = $("btn-drill-left");
-  const rightBtn = $("btn-drill-right");
-  const isBoardReady = r.verdict === "board-ready";
-
-  if (which === "take1") {
-    if (isBoardReady) {
-      leftBtn.className = "btn-cta-secondary";
-      leftBtn.textContent = "Retake Take 1";
-      rightBtn.className = "btn-cta";
-      rightBtn.textContent = "Record Take 2 →";
+  if (hasFlaggedClose) {
+    $("drill-cta-single").classList.add("hidden");
+    $("drill-cta-pair").classList.add("hidden");
+    $("drill-cta-trio").classList.remove("hidden");
+    $("btn-drill-trio-a").textContent = "Redo Close (15s)";
+    if (which === "take1") {
+      $("btn-drill-trio-b").textContent = "Full Retake";
+      $("btn-drill-trio-c").textContent = state.closeRedoKept ? "Compare" : "Take 2 →";
     } else {
-      leftBtn.className = "btn-cta";
-      leftBtn.textContent = "Retake Take 1";
-      rightBtn.className = "btn-cta-secondary";
-      rightBtn.textContent = "Record Take 2 →";
+      $("btn-drill-trio-b").textContent = "Retake Take 2";
+      $("btn-drill-trio-c").textContent = "Compare";
     }
   } else {
-    if (isBoardReady) {
-      leftBtn.className = "btn-cta-secondary";
-      leftBtn.textContent = "Retake Take 2";
-      rightBtn.className = "btn-cta";
-      rightBtn.textContent = "3 Scorecard →";
+    $("drill-cta-single").classList.add("hidden");
+    $("drill-cta-trio").classList.add("hidden");
+    $("drill-cta-pair").classList.remove("hidden");
+    const leftBtn = $("btn-drill-left");
+    const rightBtn = $("btn-drill-right");
+    if (which === "take1") {
+      leftBtn.textContent = "Full Retake";
+      rightBtn.textContent = state.closeRedoKept ? "Compare" : "Take 2 →";
+      leftBtn.className = r.score !== null && r.score >= 85 ? "btn-cta-secondary" : "btn-cta";
+      rightBtn.className = r.score !== null && r.score >= 85 ? "btn-cta" : "btn-cta-secondary";
     } else {
-      leftBtn.className = "btn-cta";
       leftBtn.textContent = "Retake Take 2";
-      rightBtn.className = "btn-cta-secondary";
-      rightBtn.textContent = "3 Scorecard →";
+      rightBtn.textContent = "Compare";
+      leftBtn.className = "btn-cta-secondary";
+      rightBtn.className = "btn-cta";
     }
   }
-
-  ensureZeroScrollVerdict($("drill-stage"), el);
 }
 
-// Retake Warm-Up: ALWAYS serve a fresh passage from the 20-passage 14-day pool (Sage Research)
+function getTargetCloseForRedo() {
+  const baseTake = state.take2 || state.take1;
+  if (!baseTake || !baseTake.metrics) return { take: null, clause: null, pin: null };
+  const pins = baseTake.metrics.pins || [];
+  const selPin = pins[state.selectedPinIdx] || pins.find((p) => p.kind === "trail-off" || p.kind === "uptalk") || pins[0] || null;
+  const clauses = (baseTake.metrics.clauses || []).filter((c) => c.valid);
+  const clause =
+    (selPin && clauses.find((c) => c.id === selPin.clauseId)) ||
+    clauses.find((c) => c.trailOffFlag || c.uptalkFlag) ||
+    clauses[clauses.length - 1] ||
+    null;
+  return { take: baseTake, clause, pin: selPin };
+}
+
+function openCloseRedo() {
+  const { take, clause, pin } = getTargetCloseForRedo();
+  if (!take) return;
+  state.redoTargetClause = clause;
+  state.redoTargetPin = pin;
+  state.redoCountdownSec = 15;
+  renderRedoRecordingView();
+}
+
+function updateRedoCountdownRing(elapsedSec, maxSec = 15) {
+  const prog = $("redo-ring-progress");
+  const num = $("redo-ring-num");
+  const left = Math.max(0, Math.ceil(maxSec - elapsedSec));
+  if (num) num.textContent = String(left);
+  if (prog) {
+    const circ = 2 * Math.PI * 30;
+    const frac = Math.min(1, Math.max(0, elapsedSec / maxSec));
+    prog.setAttribute("stroke-dasharray", circ.toFixed(1));
+    prog.setAttribute("stroke-dashoffset", (circ * frac).toFixed(1));
+  }
+}
+
+function renderRedoRecordingView() {
+  const pin = state.redoTargetPin;
+  const timeStr = pin ? pin.timeLabel : formatMsClock(state.redoTargetClause ? state.redoTargetClause.endMs : 0);
+  const issueVerb = pin && pin.kind === "uptalk" ? "pitched up" : "trailed off";
+  const cueText = "Say your last phrase again — the one that " + issueVerb + " at " + timeStr + ". Land it low.";
+  const circ = (2 * Math.PI * 30).toFixed(1);
+  const isRecRedo = state.recording && state.activeSlot === "closeRedo";
+  const metaCopy = isRecRedo
+    ? "Recording close · stops after 2.2 s silence or at 15 s."
+    : "Ready · stops after 2.2 s silence or at 15 s.";
+
+  $("drill-redo").innerHTML =
+    '<span class="redo-kicker">Redo just that close · 15 s max</span>' +
+    '<p class="redo-cue">' + escapeHtml(cueText) + ' <span class="redo-drop-cue" aria-hidden="true">↓</span></p>' +
+    '<div class="redo-ring-wrap">' +
+      '<svg class="redo-ring-svg" viewBox="0 0 72 72" aria-label="15 second close countdown">' +
+        '<circle class="redo-ring-track" cx="36" cy="36" r="30"></circle>' +
+        '<circle id="redo-ring-progress" class="redo-ring-progress" cx="36" cy="36" r="30" stroke-dasharray="' + circ + '" stroke-dashoffset="0"></circle>' +
+        '<text id="redo-ring-num" class="redo-ring-num" x="36" y="36">' + state.redoCountdownSec + "</text>" +
+      "</svg>" +
+      '<p class="redo-meta">' + metaCopy + "</p>" +
+    "</div>";
+
+  setDrillView("redo-ready");
+  const dBtn = $("btn-drill-cta");
+  if (isRecRedo) {
+    dBtn.textContent = "■ Stop";
+    dBtn.classList.add("is-recording");
+  } else {
+    dBtn.textContent = "Record Close (15s)";
+    dBtn.classList.remove("is-recording");
+    $("drill-timer").textContent = "0:00";
+  }
+  $("drill-status").textContent = "Close redo · 15s max";
+}
+
+function renderRedoResultView() {
+  const redo = state.closeRedoTake;
+  const baseTake = state.take2 || state.take1;
+  if (!redo || !baseTake) {
+    setDrillView("verdict");
+    return;
+  }
+
+  const rm = redo.metrics;
+  const baseClause = state.redoTargetClause || ((baseTake.metrics.clauses || []).filter((c) => c.valid).slice(-1)[0]) || null;
+  const redoClauses = (rm.clauses || []).filter((c) => c.valid);
+  const redoClause = redoClauses.length ? redoClauses[redoClauses.length - 1] : null;
+
+  if (!rm.reliable || !redoClause) {
+    $("drill-redo").innerHTML =
+      '<span class="redo-kicker">Close redo · unmeasurable</span>' +
+      '<div class="redo-delta-card">' +
+        '<p class="redo-delta-line">Too short to compare — try that close again.</p>' +
+        '<p class="redo-delta-sub">' + escapeHtml(rm.guardReason || "Speak for at least 1 second.") + " Take 1 is untouched.</p>" +
+      "</div>";
+    setDrillView("redo-result");
+    $("btn-drill-left").textContent = "Try Close Again";
+    $("btn-drill-left").className = "btn-cta";
+    $("btn-drill-right").textContent = "Back to Verdict";
+    $("btn-drill-right").className = "btn-cta-secondary";
+    return;
+  }
+
+  const bDb = baseClause && baseClause.trailOffDb !== null ? baseClause.trailOffDb : (baseTake.metrics.avgDropDb || 0);
+  const rDb = redoClause.trailOffDb !== null ? redoClause.trailOffDb : (rm.avgDropDb || 0);
+  const bSlope = baseClause && baseClause.endSlopeSt !== null ? baseClause.endSlopeSt : 0;
+  const rSlope = redoClause.endSlopeSt !== null ? redoClause.endSlopeSt : 0;
+
+  const improved = (!redoClause.trailOffFlag && !redoClause.uptalkFlag) || rDb > bDb + 1.5 || rSlope < bSlope - 1.5;
+  const statusSpan = improved
+    ? '<span class="redo-delta-ok">Landed Low ✓</span>'
+    : '<span class="redo-delta-warn">Still trailing</span>';
+
+  const fmtSigned = (v) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(1);
+  const subText =
+    "Pitch at close: " + (bSlope >= 2 ? "rose " : "was ") + fmtSigned(bSlope) + " st/s → " +
+    (rSlope <= -2 ? "fell " : "now ") + fmtSigned(rSlope) + " st/s. Take 1 score unchanged until you keep it.";
+
+  $("drill-redo").innerHTML =
+    '<span class="redo-kicker">Close redo · result</span>' +
+    '<div class="redo-delta-card">' +
+      '<p class="redo-delta-line">Close: ' + fmtSigned(bDb) + " dB → " + fmtSigned(rDb) + " dB · " + statusSpan + "</p>" +
+      '<p class="redo-delta-sub">' + escapeHtml(subText) + "</p>" +
+    "</div>" +
+    '<div class="redo-replay-row">' +
+      '<button id="btn-redo-play-t1" class="btn-play-verdict" type="button" data-play-tag="redo-t1" data-label="▶ Take 1 close">▶ Take 1 close</button>' +
+      '<button id="btn-redo-play-r" class="btn-play-verdict" type="button" data-play-tag="redo-new" data-label="▶ Redo close">▶ Redo close</button>' +
+    "</div>";
+
+  setDrillView("redo-result");
+
+  const t1Win = (baseClause && baseClause.closeWindow) || baseTake.metrics.closeWindow || { startMs: 0, endMs: (baseTake.metrics.durationSec || 5) * 1000 };
+  $("btn-redo-play-t1").addEventListener("click", () => {
+    if (clipPlayer.isPlaying("redo-t1")) {
+      clipPlayer.stop();
+    } else {
+      clipPlayer.playRange({
+        key: baseTake.id,
+        wavBlob: baseTake.wavBlob || baseTake.blob,
+        startSec: (t1Win.startMs || 0) / 1000,
+        endSec: (t1Win.endMs || 5000) / 1000,
+        playTag: "redo-t1"
+      });
+    }
+  });
+  $("btn-redo-play-r").addEventListener("click", () => {
+    if (clipPlayer.isPlaying("redo-new")) {
+      clipPlayer.stop();
+    } else {
+      clipPlayer.playRange({
+        key: redo.id,
+        wavBlob: redo.wavBlob || redo.blob,
+        startSec: 0,
+        endSec: null,
+        playTag: "redo-new"
+      });
+    }
+  });
+
+  const leftBtn = $("btn-drill-left");
+  const rightBtn = $("btn-drill-right");
+  if (improved) {
+    leftBtn.textContent = "Keep This Close";
+    leftBtn.className = "btn-cta";
+    rightBtn.textContent = "Try Close Again";
+    rightBtn.className = "btn-cta-secondary";
+  } else {
+    leftBtn.textContent = "Try Close Again";
+    leftBtn.className = "btn-cta";
+    rightBtn.textContent = "Keep Take 1 Close";
+    rightBtn.className = "btn-cta-secondary";
+  }
+}
+
+function buildCompareDiffLine(takeA, takeB) {
+  if (!takeA || !takeB || !takeA.readiness.components || !takeB.readiness.components) {
+    return "Listen back to compare vocal authority.";
+  }
+  const changes = [];
+  const pairs = [
+    ["closes", "Closes"],
+    ["pace", "Pace"],
+    ["pauses", "Pauses"],
+    ["range", "Range"]
+  ];
+  for (const [k, label] of pairs) {
+    const a = takeA.readiness.components[k].score;
+    const b = takeB.readiness.components[k].score;
+    if (b > a) changes.push(label + " improved");
+    else if (b < a) changes.push(label + " slipped");
+  }
+  if (!changes.length) return "No clear change — try the close redo";
+  return changes.slice(0, 2).join(" · ");
+}
+
+function renderCompareView() {
+  const takeA = state.take1;
+  const takeB = state.take2 || state.closeRedoTake;
+  if (!takeA || !takeB) {
+    renderDrillVerdict(state.take2 ? "take2" : "take1");
+    return;
+  }
+
+  const isRedoPair = !state.take2 && Boolean(state.closeRedoTake);
+  const labelA = isRedoPair ? "Take 1 close" : "Take 1";
+  const labelB = isRedoPair ? "Redo close" : "Take 2";
+  const scoreA = takeA.readiness.score !== null ? takeA.readiness.score : "—";
+  const scoreB = takeB.readiness.score !== null ? takeB.readiness.score : "—";
+  const deltaStr =
+    typeof scoreA === "number" && typeof scoreB === "number"
+      ? scoreA + " → " + scoreB + " (" + (scoreB >= scoreA ? "+" : "−") + Math.abs(scoreB - scoreA) + ")"
+      : labelA + " vs " + labelB;
+  const diffLine = buildCompareDiffLine(takeA, takeB);
+  const fr = state.activeFreshness || computeFreshness(state.activePack);
+
+  const playSelectedLabel = state.compareMode === "close" ? "▶ Play close" : "▶ Play full";
+
+  $("drill-compare").innerHTML =
+    '<div class="verdict-top-row">' +
+      '<span class="verdict-kicker">Take 1 vs Take 2 · Authority replay</span>' +
+      '<span class="provenance-pill">' + escapeHtml(fr.verdictProvenance) + "</span>" +
+    "</div>" +
+    '<div class="compare-seg" role="group" aria-label="Replay range">' +
+      '<button id="btn-cmp-close" class="compare-seg-btn" type="button" aria-pressed="' + (state.compareMode === "close" ? "true" : "false") + '">Close only</button>' +
+      '<button id="btn-cmp-full" class="compare-seg-btn" type="button" aria-pressed="' + (state.compareMode === "full" ? "true" : "false") + '">Full takes</button>' +
+    "</div>" +
+    '<button id="btn-cmp-row-a" class="compare-row" type="button" aria-pressed="' + (state.compareSelected === "take1" ? "true" : "false") + '">' +
+      '<span class="compare-row-name">' + escapeHtml(labelA) + "</span>" +
+      '<canvas id="cmp-canvas-a" class="compare-mini-canvas"></canvas>' +
+      '<span class="compare-row-score">' + escapeHtml(String(scoreA)) + "</span>" +
+    "</button>" +
+    '<button id="btn-cmp-row-b" class="compare-row" type="button" aria-pressed="' + (state.compareSelected === "take2" ? "true" : "false") + '">' +
+      '<span class="compare-row-name">' + escapeHtml(labelB) + "</span>" +
+      '<canvas id="cmp-canvas-b" class="compare-mini-canvas"></canvas>' +
+      '<span class="compare-row-score">' + escapeHtml(String(scoreB)) + "</span>" +
+    "</button>" +
+    '<div class="compare-play-row">' +
+      '<button id="btn-cmp-play-sel" class="btn-play-verdict" type="button" data-play-tag="cmp-sel" data-label="' + playSelectedLabel + '">' + playSelectedLabel + "</button>" +
+      '<button id="btn-cmp-play-both" class="btn-play-verdict" type="button" data-play-tag="cmp-both" data-label="▶ Play both in turn">▶ Play both in turn</button>' +
+    "</div>" +
+    '<div class="compare-summary">' +
+      '<span class="compare-delta-text">' + escapeHtml(deltaStr) + "</span>" +
+      '<span class="compare-diff-text">' + escapeHtml(diffLine) + "</span>" +
+    "</div>" +
+    '<details class="details-disclosure">' +
+      "<summary>Acoustic details</summary>" +
+      '<div class="details-body">' +
+        renderRawMetricsGrid(takeB) +
+        renderRubricSelfCheckHtml() +
+      "</div>" +
+    "</details>";
+
+  setDrillView("compare");
+  drawMiniWaveform($("cmp-canvas-a"), takeA.metrics.waveformBins, takeA.metrics.closeWindow, state.compareMode);
+  drawMiniWaveform($("cmp-canvas-b"), takeB.metrics.waveformBins, takeB.metrics.closeWindow, state.compareMode);
+
+  const getSeg = (tk) => {
+    const win = state.compareMode === "close" && tk.metrics.closeWindow ? tk.metrics.closeWindow : null;
+    return {
+      key: tk.id,
+      wavBlob: tk.wavBlob || tk.blob,
+      startSec: win ? (win.startMs || 0) / 1000 : 0,
+      endSec: win ? (win.endMs || 5000) / 1000 : null
+    };
+  };
+
+  $("btn-cmp-close").addEventListener("click", () => { state.compareMode = "close"; renderCompareView(); });
+  $("btn-cmp-full").addEventListener("click", () => { state.compareMode = "full"; renderCompareView(); });
+  $("btn-cmp-row-a").addEventListener("click", () => { state.compareSelected = "take1"; renderCompareView(); });
+  $("btn-cmp-row-b").addEventListener("click", () => { state.compareSelected = "take2"; renderCompareView(); });
+
+  $("btn-cmp-play-sel").addEventListener("click", () => {
+    if (clipPlayer.isPlaying("cmp-sel")) {
+      clipPlayer.stop();
+      return;
+    }
+    const target = state.compareSelected === "take1" ? takeA : takeB;
+    clipPlayer.playRange({ ...getSeg(target), playTag: "cmp-sel" });
+  });
+
+  $("btn-cmp-play-both").addEventListener("click", () => {
+    if (clipPlayer.isPlaying("cmp-both")) {
+      clipPlayer.stop();
+      return;
+    }
+    clipPlayer.playSequence([getSeg(takeA), getSeg(takeB)], {
+      gapMs: 300,
+      playTag: "cmp-both",
+      onStep: (idx) => {
+        state.compareSelected = idx === 0 ? "take1" : "take2";
+        const rA = $("btn-cmp-row-a");
+        const rB = $("btn-cmp-row-b");
+        if (rA) rA.setAttribute("aria-pressed", idx === 0 ? "true" : "false");
+        if (rB) rB.setAttribute("aria-pressed", idx === 1 ? "true" : "false");
+      }
+    });
+  });
+
+  $("btn-drill-left").textContent = state.take2 ? "Retake Take 2" : "Back to Verdict";
+  $("btn-drill-left").className = "btn-cta-secondary";
+  $("btn-drill-right").textContent = "3 Scorecard →";
+  $("btn-drill-right").className = "btn-cta";
+  $("drill-status").textContent = "Compare · A → B sequential";
+}
+
+// ==========================================================================
+// 2-Tab Calibration Sheet
+// ==========================================================================
+function findPackIdForSelection(companyId, trackId) {
+  const list = (state.manifest && state.manifest.packs) || [];
+  const exact = list.find((p) => p.company_id === companyId && p.interview_track_id === trackId);
+  if (exact) return exact.pack_id;
+  const comp = COMPANIES.find((c) => c.id === companyId);
+  return comp ? comp.defaultPackId : DEFAULT_PACK_ID;
+}
+
+function getAvailableTracksForCompany(companyId) {
+  const list = (state.manifest && state.manifest.packs) || [];
+  const ids = new Set(list.filter((p) => p.company_id === companyId).map((p) => p.interview_track_id));
+  if (ids.size === 0) {
+    const comp = COMPANIES.find((c) => c.id === companyId);
+    if (comp) ids.add(comp.defaultTrackId);
+  }
+  return ids;
+}
+
+function openCalibSheet() {
+  state.calibSheetOpen = true;
+  state.calibDraftCompany = (state.activePack && state.activePack.company && state.activePack.company.id) || "general";
+  state.calibDraftTrack = (state.activePack && state.activePack.interview_track && state.activePack.interview_track.id) || "product_sense";
+  $("calib-scrim").classList.remove("hidden");
+  $("calib-sheet").classList.remove("hidden");
+  $("btn-calib-pill").setAttribute("aria-expanded", "true");
+  renderCalibSheet();
+  $("btn-calib-close").focus();
+}
+
+function closeCalibSheet() {
+  state.calibSheetOpen = false;
+  $("calib-scrim").classList.add("hidden");
+  $("calib-sheet").classList.add("hidden");
+  $("btn-calib-pill").setAttribute("aria-expanded", "false");
+  $("btn-calib-pill").focus();
+}
+
+function renderCalibSheet() {
+  const compObj = COMPANIES.find((c) => c.id === state.calibDraftCompany) || COMPANIES[0];
+  const trackObj = INTERVIEW_TRACKS.find((t) => t.id === state.calibDraftTrack) || INTERVIEW_TRACKS[0];
+  const shortComp = compObj.display_name === "General Senior–VP PM" ? "General" : compObj.display_name;
+
+  $("calib-tab-track").textContent = "Track · " + trackObj.display_name.slice(0, 18);
+  $("calib-tab-company").textContent = "Company · " + shortComp;
+  $("calib-tab-track").setAttribute("aria-selected", state.calibTab === "track" ? "true" : "false");
+  $("calib-tab-company").setAttribute("aria-selected", state.calibTab === "company" ? "true" : "false");
+  $("calib-panel-track").classList.toggle("hidden", state.calibTab !== "track");
+  $("calib-panel-company").classList.toggle("hidden", state.calibTab !== "company");
+
+  $("calib-honesty-copy").textContent =
+    state.calibTab === "company" && compObj.id !== "general"
+      ? "Public-Signal Rubric Proxy — independent prep calibrated to publicly discussed interview styles, not affiliated with or endorsed by " + compObj.display_name + ". Not an official score."
+      : "Public-Signal Rubric Proxy — independent prep calibrated to publicly discussed interview styles, not affiliated with or endorsed by any company. Not an official score.";
+
+  const availTracks = getAvailableTracksForCompany(state.calibDraftCompany);
+  $("calib-track-list").innerHTML = INTERVIEW_TRACKS.map((tr) => {
+    const enabled = availTracks.has(tr.id);
+    const checked = tr.id === state.calibDraftTrack;
+    const meta = enabled ? (compObj.id === "general" ? "Verified" : "Preview") : "Not available for " + shortComp;
+    return (
+      '<button class="calib-radio-row" type="button" role="radio" data-track-id="' + tr.id + '" ' +
+        'aria-checked="' + (checked ? "true" : "false") + '" ' + (enabled ? "" : "disabled") + ">" +
+        '<span class="calib-row-main">' +
+          '<span class="calib-row-name">' + escapeHtml(tr.display_name) + "</span>" +
+          '<span class="calib-row-meta">' + escapeHtml(meta) + "</span>" +
+        "</span>" +
+        (checked ? '<span class="calib-row-check" aria-hidden="true">✓</span>' : "") +
+      "</button>"
+    );
+  }).join("");
+
+  $("calib-track-list").querySelectorAll(".calib-radio-row:not([disabled])").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.calibDraftTrack = btn.getAttribute("data-track-id");
+      renderCalibSheet();
+    });
+  });
+
+  const manifestPacks = (state.manifest && state.manifest.packs) || [];
+  $("calib-company-list").innerHTML = COMPANIES.map((co) => {
+    const checked = co.id === state.calibDraftCompany;
+    const mp = manifestPacks.find((p) => p.company_id === co.id);
+    const fr = mp
+      ? computeFreshness({ status: mp.status, last_verified: mp.last_verified, ttl_days: mp.ttl_days, company: { id: co.id }, criteria: mp.status === "verified" ? [{ evidence: { status: "Verified" } }] : [{ evidence: { status: "Inferred" } }] })
+      : { rowMeta: co.id === "general" ? "Default · Verified" : "Preview", isAging: false };
+    return (
+      '<button class="calib-radio-row" type="button" role="radio" data-company-id="' + co.id + '" ' +
+        'aria-checked="' + (checked ? "true" : "false") + '">' +
+        '<span class="calib-row-main">' +
+          '<span class="calib-row-name">' + escapeHtml(co.display_name) + "</span>" +
+          '<span class="calib-row-meta ' + (fr.isAging ? "calib-row-meta-aging" : "") + '">' + escapeHtml(fr.rowMeta) + "</span>" +
+        "</span>" +
+        (checked ? '<span class="calib-row-check" aria-hidden="true">✓</span>' : "") +
+      "</button>"
+    );
+  }).join("");
+
+  $("calib-company-list").querySelectorAll(".calib-radio-row").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.calibDraftCompany = btn.getAttribute("data-company-id");
+      const avail = getAvailableTracksForCompany(state.calibDraftCompany);
+      if (!avail.has(state.calibDraftTrack)) {
+        const co = COMPANIES.find((c) => c.id === state.calibDraftCompany);
+        state.calibDraftTrack = co ? co.defaultTrackId : "product_sense";
+      }
+      renderCalibSheet();
+    });
+  });
+
+  const activeFr = state.activeFreshness || computeFreshness(state.activePack);
+  $("calib-freshness-footer").textContent = activeFr.footerLine;
+}
+
+async function applyPackById(packId, nowDate = new Date()) {
+  const res = await loadPackById(packId, { nowDate });
+  state.activePackId = res.pack.pack_id;
+  state.activePack = res.pack;
+  state.activeFreshness = res.freshness;
+  state.activePromptIdx = 0;
+  state.packFallbackNote = res.fallbackUsed ? "That pack isn't available — using General Senior–VP PM." : null;
+  savePrefs({ packId: state.activePackId });
+  renderDrillPromptHeader();
+  return res;
+}
+
 function startFreshWarmupRetake() {
   const prevId = state.warmupTake && state.warmupTake.passageId ? state.warmupTake.passageId : null;
   state.benchmarkMode = false; // retake always returns to fresh randomized sight-reading
@@ -1609,6 +2532,7 @@ function bindEvents() {
     });
   });
 
+
   $("btn-cues").addEventListener("click", () => {
     state.cuesOn = !state.cuesOn;
     savePrefs({ cuesOn: state.cuesOn });
@@ -1676,26 +2600,166 @@ function bindEvents() {
   $("btn-warmup-right").addEventListener("click", () => setMode("drill"));
 
   $("btn-drill-cta").addEventListener("click", () => {
-    if (state.recording && (state.activeSlot === "take1" || state.activeSlot === "take2")) {
+    if (state.recording && (state.activeSlot === "take1" || state.activeSlot === "take2" || state.activeSlot === "closeRedo")) {
       finishRecording();
+    } else if (state.drillView === "redo-ready") {
+      beginRecording("closeRedo");
     } else {
       beginRecording(!state.take1 ? "take1" : "take2");
     }
   });
 
-  // Drill Verdict side-by-side CTAs
+  // Drill Verdict / Redo / Compare Pair CTAs
   $("btn-drill-left").addEventListener("click", () => {
+    if (state.drillView === "redo-result") {
+      const lbl = $("btn-drill-left").textContent;
+      if (lbl === "Keep This Close") {
+        const prevKept = state.closeRedoKept;
+        state.closeRedoKept = true;
+        renderDrillVerdict(state.take2 ? "take2" : "take1");
+        showUndo("Close redo kept.", () => {
+          state.closeRedoKept = prevKept;
+          renderDrillVerdict(state.take2 ? "take2" : "take1");
+        });
+      } else {
+        openCloseRedo();
+      }
+      return;
+    }
+    if (state.drillView === "compare") {
+      if (state.take2) {
+        setDrillView("ready");
+        beginRecording("take2");
+      } else {
+        renderDrillVerdict("take1");
+      }
+      return;
+    }
     const slot = state.take2 ? "take2" : "take1";
     setDrillView("ready");
     beginRecording(slot);
   });
+
   $("btn-drill-right").addEventListener("click", () => {
-    if (!state.take2) {
+    if (state.drillView === "redo-result") {
+      const lbl = $("btn-drill-right").textContent;
+      if (lbl === "Try Close Again") {
+        openCloseRedo();
+      } else {
+        renderDrillVerdict(state.take2 ? "take2" : "take1");
+      }
+      return;
+    }
+    if (state.drillView === "compare") {
+      setMode("scorecard");
+      return;
+    }
+    if (state.take2 || state.closeRedoKept) {
+      renderCompareView();
+    } else {
       setDrillView("ready");
       beginRecording("take2");
-    } else {
-      setMode("scorecard");
     }
+  });
+
+  // Flagged Verdict Trio CTAs
+  $("btn-drill-trio-a").addEventListener("click", () => openCloseRedo());
+  $("btn-drill-trio-b").addEventListener("click", () => {
+    const slot = state.take2 ? "take2" : "take1";
+    setDrillView("ready");
+    beginRecording(slot);
+  });
+  $("btn-drill-trio-c").addEventListener("click", () => {
+    if (state.take2 || state.closeRedoKept) {
+      renderCompareView();
+    } else {
+      setDrillView("ready");
+      beginRecording("take2");
+    }
+  });
+
+  // Calibration pill & 2-tab sheet events
+  $("btn-calib-pill").addEventListener("click", () => {
+    if (state.recording) return;
+    openCalibSheet();
+  });
+
+  // ? Cues 20s "Hear the Difference" Bottom Sheet
+  const CUES_SEEN_KEY = "sc_cues_seen_v4";
+  const CUE_CLIPS = ["stress-flat", "stress-hit", "drop-uptalk", "drop-low", "breath-rushed", "breath-paced"];
+  let cuesReturnEl = null;
+
+  function updateCuesUnseenDot() {
+    let seen = false;
+    try { seen = localStorage.getItem(CUES_SEEN_KEY) === "1"; } catch {}
+    document.querySelectorAll(".cues-unseen-dot").forEach((dot) => {
+      dot.classList.toggle("hidden", seen);
+    });
+  }
+
+  function openCuesSheet(triggerEl) {
+    if (state.recording) return;
+    stopActiveAudio();
+    cuesReturnEl = triggerEl || null;
+    try { localStorage.setItem(CUES_SEEN_KEY, "1"); } catch {}
+    updateCuesUnseenDot();
+    $("cues-scrim").classList.remove("hidden");
+    $("cues-sheet").classList.remove("hidden");
+    $("btn-cues-close").focus();
+    // Gently preload local AAC clips in background (same-origin, ~68 KB total)
+    for (const c of CUE_CLIPS) {
+      clipPlayer.preloadUrl("cue:" + c, "./audio/cues/" + c + ".m4a").catch(() => {});
+    }
+  }
+
+  function closeCuesSheet() {
+    stopActiveAudio();
+    $("cues-scrim").classList.add("hidden");
+    $("cues-sheet").classList.add("hidden");
+    if (cuesReturnEl && typeof cuesReturnEl.focus === "function") {
+      cuesReturnEl.focus();
+    }
+  }
+
+  updateCuesUnseenDot();
+  const wCuesHelp = $("btn-warmup-cues-help");
+  if (wCuesHelp) wCuesHelp.addEventListener("click", () => openCuesSheet(wCuesHelp));
+  const dCuesHelp = $("btn-drill-cues-help");
+  if (dCuesHelp) dCuesHelp.addEventListener("click", () => openCuesSheet(dCuesHelp));
+  $("btn-cues-close").addEventListener("click", closeCuesSheet);
+  $("cues-scrim").addEventListener("click", closeCuesSheet);
+  $("btn-cues-got-it").addEventListener("click", () => {
+    try { localStorage.setItem(CUES_SEEN_KEY, "1"); } catch {}
+    updateCuesUnseenDot();
+    closeCuesSheet();
+  });
+  document.querySelectorAll(".cues-play-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      recorder.unlockFromGesture();
+      const clip = btn.getAttribute("data-cue-clip");
+      const tag = btn.getAttribute("data-play-tag") || ("cue:" + clip);
+      clipPlayer.playUrl("cue:" + clip, "./audio/cues/" + clip + ".m4a", { playTag: tag });
+    });
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && !$("cues-sheet").classList.contains("hidden")) {
+      closeCuesSheet();
+    }
+  });
+  $("btn-calib-close").addEventListener("click", () => closeCalibSheet());
+  $("calib-scrim").addEventListener("click", () => closeCalibSheet());
+  $("calib-tab-track").addEventListener("click", () => { state.calibTab = "track"; renderCalibSheet(); });
+  $("calib-tab-company").addEventListener("click", () => { state.calibTab = "company"; renderCalibSheet(); });
+  $("btn-calib-apply").addEventListener("click", async () => {
+    const targetPackId = findPackIdForSelection(state.calibDraftCompany, state.calibDraftTrack);
+    await applyPackById(targetPackId);
+    closeCalibSheet();
+    announce("Calibration set to " + buildPillLabel(state.activePack, state.activeFreshness));
+  });
+
+  $("btn-next-prompt").addEventListener("click", () => {
+    state.activePromptIdx += 1;
+    renderDrillPromptHeader();
   });
 
   $("btn-edit-prompt").addEventListener("click", () => {
@@ -1705,7 +2769,8 @@ function bindEvents() {
   $("btn-save-prompt").addEventListener("click", () => {
     const val = $("drill-prompt-input").value.trim();
     if (val) {
-      state.customPrompts[state.weekday] = val;
+      const prompt = getCurrentPackPrompt();
+      state.customPrompts[state.activePackId + ":" + prompt.id] = val;
       $("drill-prompt-display").textContent = val;
     }
     $("drill-prompt-editor").classList.add("hidden");
@@ -1757,9 +2822,13 @@ function bindEvents() {
     state.watchlist = [];
     state.passageHistory = [];
     state.benchmarkHistory = [];
+    clipPlayer.clearCache();
+    revokeTrackedUrls();
     state.warmupTake = null;
     state.take1 = null;
     state.take2 = null;
+    state.closeRedoTake = null;
+    state.closeRedoKept = false;
     state.dailyProgress = { warmupDone: false, warmupScore: null, drillDone: false, bestDrillScore: null, scorecardDone: false };
     updateStepCheckmarks();
     setWarmupView("ready");
@@ -1782,6 +2851,10 @@ function bindEvents() {
   });
 
   window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.calibSheetOpen) {
+      closeCalibSheet();
+      return;
+    }
     if (e.key === "Escape" && state.countdownActive) {
       cancelCountdown();
     }
@@ -1860,11 +2933,35 @@ window.__speechCoachTest = {
       benchmarkCount: state.benchmarkHistory.length
     };
   },
+  openCalibSheet() { openCalibSheet(); },
+  closeCalibSheet() { closeCalibSheet(); },
+  async selectPack(packId, nowDateIso = null) {
+    const dt = nowDateIso ? new Date(nowDateIso + "T12:00:00") : new Date();
+    return applyPackById(packId, dt);
+  },
+  openCloseRedo() { openCloseRedo(); },
+  openCompare() { renderCompareView(); },
+  getV4State() {
+    const take = state.take2 || state.take1;
+    return {
+      drillView: state.drillView,
+      activePackId: state.activePackId,
+      effectiveState: state.activeFreshness ? state.activeFreshness.effectiveState : null,
+      calibSheetOpen: state.calibSheetOpen,
+      selectedPinIdx: state.selectedPinIdx,
+      pinsCount: take && take.metrics && take.metrics.pins ? take.metrics.pins.length : 0,
+      closeRedoKept: state.closeRedoKept,
+      objectUrlCount: state.objectUrls.length,
+      bufferCacheSize: clipPlayer.bufferCache.size,
+      clipPlayerActive: clipPlayer.isPlaying()
+    };
+  },
   getMetrics() {
     return {
       warmup: state.warmupTake ? { metrics: state.warmupTake.metrics, readiness: state.warmupTake.readiness } : null,
       take1: state.take1 ? { metrics: state.take1.metrics, readiness: state.take1.readiness } : null,
-      take2: state.take2 ? { metrics: state.take2.metrics, readiness: state.take2.readiness } : null
+      take2: state.take2 ? { metrics: state.take2.metrics, readiness: state.take2.readiness } : null,
+      closeRedo: state.closeRedoTake ? { metrics: state.closeRedoTake.metrics, readiness: state.closeRedoTake.readiness } : null
     };
   }
 };
@@ -1905,6 +3002,8 @@ async function init() {
   applyAutoStopButtons();
   updateStepCheckmarks();
 
+  state.manifest = await loadManifest();
+  await applyPackById(prefs.packId || DEFAULT_PACK_ID);
   renderDrillContent();
   setWarmupView("ready");
   setDrillView("ready");

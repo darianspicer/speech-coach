@@ -1,0 +1,118 @@
+{
+  "schema_version": "4.0",
+  "pack_id": "meta__product_sense",
+  "pack_version": "1.0.0",
+  "company": {
+    "id": "meta",
+    "display_name": "Meta",
+    "family": "big_tech_cloud",
+    "disclaimer": "Public-Signal Rubric Proxy — independent prep calibrated to publicly discussed interview styles, not affiliated with or endorsed by Meta. Not an official score."
+  },
+  "interview_track": {
+    "id": "product_sense",
+    "display_name": "Product Sense"
+  },
+  "status": "preview",
+  "last_verified": "2026-12-19",
+  "ttl_days": 90,
+  "next_review_due": "2027-03-19",
+  "verified_by": "Sage",
+  "sources": [
+    {
+      "title": "Aced Meta PM Interview Guide",
+      "url": "https://www.aced.io/guides/meta-product-manager-interview",
+      "published": "2026-12-16",
+      "accessed": "2026-12-19"
+    },
+    {
+      "title": "IGotAnOffer Meta PM Rubric",
+      "url": "https://igotanoffer.com/blogs/product-manager/facebook-product-manager-interview",
+      "published": "2026-10-05",
+      "accessed": "2026-12-19"
+    }
+  ],
+  "criteria": [
+    {
+      "id": "ecosystem",
+      "name": "Meta Ecosystem & Mission Fit",
+      "layer": "rubric_self_check",
+      "weight": 0.25,
+      "strong_signal": "Connects prompt to Meta's social graph, mission, and real competitors",
+      "ding_signal": "Generic product pitch with no ecosystem link",
+      "self_check": "Did I tie the bet to Meta's ecosystem and name real competitors?",
+      "evidence": {
+        "status": "Verified",
+        "source": "Aced Meta PM Guide Dec 16, 2026",
+        "verified_on": "2026-12-19"
+      }
+    },
+    {
+      "id": "north_star",
+      "name": "North Star + Guardrail Specificity",
+      "layer": "rubric_self_check",
+      "weight": 0.3,
+      "strong_signal": "Defensible North Star paired with integrity, creator burnout, or spam guardrails",
+      "ding_signal": "Engagement metric with no counter-metric",
+      "self_check": "Did I pair my North Star with an explicit guardrail metric?",
+      "evidence": {
+        "status": "Verified",
+        "source": "Aced Meta PM Guide Dec 16, 2026",
+        "verified_on": "2026-12-19"
+      }
+    },
+    {
+      "id": "live_build_framing",
+      "name": "AI Product Sense + Live Build Framing",
+      "layer": "rubric_self_check",
+      "weight": 0.25,
+      "strong_signal": "Frames 30+30 AI product sense and prototype scope with clear eval gates",
+      "ding_signal": "Skips prototype constraints or failure modes",
+      "self_check": "Did I separate user value from model risk before scoping v1?",
+      "evidence": {
+        "status": "Inferred",
+        "source": "Meta Central Products format; detailed bar pending verification",
+        "verified_on": "2026-12-19"
+      }
+    },
+    {
+      "id": "presence",
+      "name": "Executive Presence & Landing",
+      "layer": "acoustic_on_device",
+      "weight": 0.2,
+      "strong_signal": "Downward closes on prioritization calls; deliberate pauses",
+      "ding_signal": "Uptalk or rushed stretches >18s",
+      "self_check": "Measured automatically on device.",
+      "evidence": {
+        "status": "Verified",
+        "source": "Speech Coach on-device DSP",
+        "verified_on": "2026-12-19"
+      }
+    }
+  ],
+  "prompts": [
+    {
+      "id": "meta-ps-001",
+      "title": "Creator Trust & Discovery",
+      "text": "Design a feature for neighborhood groups to coordinate local events without increasing spam or moderation load.",
+      "origin": "synthesized",
+      "ip_check": "no scraped text",
+      "close_target": "Land on the single user segment, the v1 workflow, and the spam guardrail."
+    },
+    {
+      "id": "meta-ps-002",
+      "title": "Analytical Trade-Off",
+      "text": "Short-form video watch time rose 8%, but meaningful comments dropped 11%. How do you decide whether to ship?",
+      "origin": "synthesized",
+      "ip_check": "no scraped text",
+      "close_target": "State your decision rule, the guardrail threshold, and your next experiment."
+    },
+    {
+      "id": "meta-ps-003",
+      "title": "Leadership & Drive",
+      "text": "Tell me about a time you reversed course on a high-visibility launch after metrics conflicted with team conviction.",
+      "origin": "synthesized",
+      "ip_check": "no scraped text",
+      "close_target": "Close with what you owned, the metric shift, and the standard you set afterward."
+    }
+  ]
+}

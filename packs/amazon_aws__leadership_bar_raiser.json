@@ -1,0 +1,124 @@
+{
+  "schema_version": "4.0",
+  "pack_id": "amazon_aws__leadership_bar_raiser",
+  "pack_version": "1.0.0",
+  "company": {
+    "id": "amazon_aws",
+    "display_name": "Amazon / AWS",
+    "family": "big_tech_cloud",
+    "disclaimer": "Public-Signal Rubric Proxy — independent prep calibrated to publicly discussed interview styles, not affiliated with or endorsed by Amazon / AWS. Not an official score."
+  },
+  "interview_track": {
+    "id": "leadership_bar_raiser",
+    "display_name": "Leadership Principles & Bar-Raiser"
+  },
+  "status": "preview",
+  "last_verified": "2026-12-19",
+  "ttl_days": 90,
+  "next_review_due": "2027-03-19",
+  "verified_by": "Sage",
+  "sources": [
+    {
+      "title": "Amazon Jobs PM Interview Prep",
+      "url": "https://www.amazon.jobs/en/landing_pages/in-person-interview",
+      "published": "2026-12-19",
+      "accessed": "2026-12-19"
+    },
+    {
+      "title": "Amazon 16 Leadership Principles",
+      "url": "https://www.aboutamazon.com/about-us/leadership-principles",
+      "published": "2026-12-19",
+      "accessed": "2026-12-19"
+    },
+    {
+      "title": "DataInterview Amazon PM Guide",
+      "url": "https://www.datainterview.com/blog/amazon-product-manager-interview",
+      "published": "2026-10-27",
+      "accessed": "2026-12-19"
+    }
+  ],
+  "criteria": [
+    {
+      "id": "star_metrics",
+      "name": "STAR Precision & Ownership ('I' not 'We')",
+      "layer": "rubric_self_check",
+      "weight": 0.25,
+      "strong_signal": "One-sentence setup, personal 'I' decisions, exact baseline/result numbers and time window",
+      "ding_signal": "Rambling context or 'we' without personal ownership",
+      "self_check": "Did I state the exact baseline, result, measurement window, and what I personally decided?",
+      "evidence": {
+        "status": "Verified",
+        "source": "Amazon Jobs PM Prep; About Amazon 16 LPs",
+        "verified_on": "2026-12-19"
+      }
+    },
+    {
+      "id": "customer_first",
+      "name": "Customer Obsession & Dive Deep",
+      "layer": "rubric_self_check",
+      "weight": 0.25,
+      "strong_signal": "Grounds decision in customer evidence and root-cause data",
+      "ding_signal": "Treats stakeholder preference as customer insight",
+      "self_check": "Did I anchor the decision in customer evidence and root-cause data?",
+      "evidence": {
+        "status": "Verified",
+        "source": "About Amazon 16 LPs; DataInterview Oct 27, 2026",
+        "verified_on": "2026-12-19"
+      }
+    },
+    {
+      "id": "aws_scale",
+      "name": "AWS Platform Scale & Trade-Offs",
+      "layer": "rubric_self_check",
+      "weight": 0.3,
+      "strong_signal": "Names bottleneck, scaling option, latency/cost/reliability trade-off, and operational rollback",
+      "ding_signal": "Ignores scale or cost impact",
+      "self_check": "Did I name the bottleneck, the latency/cost/reliability trade-off, and the rollback plan?",
+      "evidence": {
+        "status": "Gap",
+        "source": "AWS PM-T scale/P&L criteria Weak/Gap (Sage §7, §9)",
+        "verified_on": "2026-12-19"
+      }
+    },
+    {
+      "id": "delivery",
+      "name": "Crisp Pace & Grounded Result Close",
+      "layer": "acoustic_on_device",
+      "weight": 0.2,
+      "strong_signal": "Crisp pace, downward close on the quantified result, short deliberate pauses between STAR parts",
+      "ding_signal": "Trailing off on the result or uptalk on ownership statements",
+      "self_check": "Measured automatically on device.",
+      "evidence": {
+        "status": "Verified",
+        "source": "Speech Coach on-device DSP",
+        "verified_on": "2026-12-19"
+      }
+    }
+  ],
+  "prompts": [
+    {
+      "id": "am-1",
+      "title": "Dive Deep / Deliver Results — Own the Metric",
+      "text": "Tell me about a time you used data to find the real cause of an underperforming product, and what you did.",
+      "origin": "synthesized",
+      "ip_check": "no scraped text",
+      "close_target": "I found that most drop-off came from one onboarding step, removed it, and activation rose from 41% to 53% over eight weeks, measured on the same cohort definition."
+    },
+    {
+      "id": "am-2",
+      "title": "Have Backbone; Disagree and Commit",
+      "text": "Tell me about a time you disagreed with a leadership decision on a product direction.",
+      "origin": "synthesized",
+      "ip_check": "no scraped text",
+      "close_target": "I made my case with retention data, the decision stood, and I committed fully; the launch shipped on time and I tracked the risk I had raised."
+    },
+    {
+      "id": "am-3",
+      "title": "AWS Platform Scale Trade-Off (PM-T)",
+      "text": "A managed API you own sees traffic grow tenfold next year. Walk me through the trade-offs you'd weigh between latency, cost and reliability.",
+      "origin": "synthesized",
+      "ip_check": "no scraped text",
+      "close_target": "I'd fix the data-store bottleneck first, keep the latency target for the top customer tier, and accept higher cost only if reliability stays above the customer commitment."
+    }
+  ]
+}

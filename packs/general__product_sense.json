@@ -1,0 +1,118 @@
+{
+  "schema_version": "4.0",
+  "pack_id": "general__product_sense",
+  "pack_version": "1.0.0",
+  "company": {
+    "id": "general",
+    "display_name": "General Senior–VP PM",
+    "family": "cross_family",
+    "disclaimer": "Public-Signal Rubric Proxy — independent prep calibrated to publicly discussed interview styles, not affiliated with or endorsed by any company. Not an official score."
+  },
+  "interview_track": {
+    "id": "product_sense",
+    "display_name": "Product Sense"
+  },
+  "status": "verified",
+  "last_verified": "2026-12-19",
+  "ttl_days": 90,
+  "next_review_due": "2027-03-19",
+  "verified_by": "Sage",
+  "sources": [
+    {
+      "title": "IGotAnOffer Ex-FAANG PM Product Sense Rubric",
+      "url": "https://igotanoffer.com/blogs/product-manager/product-design-interview",
+      "published": "2026-10-05",
+      "accessed": "2026-12-19"
+    },
+    {
+      "title": "Aced Senior PM Interview Guide",
+      "url": "https://www.aced.io/guides/pm",
+      "published": "2026-12-16",
+      "accessed": "2026-12-19"
+    }
+  ],
+  "criteria": [
+    {
+      "id": "framing",
+      "name": "Problem Framing & Strategic Why",
+      "layer": "rubric_self_check",
+      "weight": 0.25,
+      "strong_signal": "Ties prompt to mission, market shift, and product goal before solutions",
+      "ding_signal": "Jumps straight to features",
+      "self_check": "Did I state the user goal and strategic why before naming features?",
+      "evidence": {
+        "status": "Verified",
+        "source": "IGotAnOffer Oct 5, 2026; Aced Dec 16, 2026",
+        "verified_on": "2026-12-19"
+      }
+    },
+    {
+      "id": "segmentation",
+      "name": "User Segmentation & Prioritization",
+      "layer": "rubric_self_check",
+      "weight": 0.25,
+      "strong_signal": "Behavioral segments; picks one with clear TAM and pain rationale",
+      "ding_signal": "Generic personas with no commitment",
+      "self_check": "Did I commit to one behavioral segment with a clear reason?",
+      "evidence": {
+        "status": "Verified",
+        "source": "IGotAnOffer Oct 5, 2026; Aced Dec 16, 2026",
+        "verified_on": "2026-12-19"
+      }
+    },
+    {
+      "id": "tradeoffs",
+      "name": "Pain-to-MVP & Trade-Offs",
+      "layer": "rubric_self_check",
+      "weight": 0.3,
+      "strong_signal": "Non-obvious pains, crisp MVP, named competitors, failure modes",
+      "ding_signal": "Feature laundry list without trade-offs",
+      "self_check": "Did I name what I would cut and one concrete failure mode?",
+      "evidence": {
+        "status": "Verified",
+        "source": "IGotAnOffer Oct 5, 2026; Aced Dec 16, 2026",
+        "verified_on": "2026-12-19"
+      }
+    },
+    {
+      "id": "presence",
+      "name": "Structured Communication & Executive Presence",
+      "layer": "acoustic_on_device",
+      "weight": 0.2,
+      "strong_signal": "Signposts, downward closes, 135–155 WPM, deliberate pauses",
+      "ding_signal": "Uptalk, >170 WPM, trailing off at closes",
+      "self_check": "Measured automatically on device (pace, closes, pauses, range).",
+      "evidence": {
+        "status": "Verified",
+        "source": "Speech Coach on-device DSP",
+        "verified_on": "2026-12-19"
+      }
+    }
+  ],
+  "prompts": [
+    {
+      "id": "gen-ps-001",
+      "title": "Hardest Product Trade-Off",
+      "text": "Walk me through the hardest product trade-off you owned and the P&L result.",
+      "origin": "synthesized",
+      "ip_check": "no scraped text",
+      "close_target": "State the trade-off, the metric you protected, and the business outcome in one downward close."
+    },
+    {
+      "id": "gen-ps-002",
+      "title": "Pricing & Retention",
+      "text": "How do you decide when to raise prices or repackage tiers without spiking churn?",
+      "origin": "synthesized",
+      "ip_check": "no scraped text",
+      "close_target": "Commit to the value metric, the guardrail, and the rollback trigger."
+    },
+    {
+      "id": "gen-ps-003",
+      "title": "AI Production Readiness",
+      "text": "How do you decide an AI feature is actually ready for enterprise production?",
+      "origin": "synthesized",
+      "ip_check": "no scraped text",
+      "close_target": "Land on the offline eval bar, the failure mode you cap, and the launch gate."
+    }
+  ]
+}
