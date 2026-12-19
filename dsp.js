@@ -622,3 +622,355 @@ export function analyzeTranscriptText(text, referenceScript = "") {
     wordDiff
   };
 }
+
+// ==========================================================================
+// Speech Coach v3 — C-Suite Readiness Score & Live Trailing-Silence Auto-Stop
+// ==========================================================================
+
+export function computeReadinessScore(metrics, { slot = "warmup" } = {}) {
+  if (!metrics || !metrics.reliable) {
+    const reason = (metrics && metrics.guardReason) || "Not enough clear speech to score.";
+    const isClipping = /clip|distort/i.test(reason);
+    const isShort = /short/i.test(reason);
+    const isNoSpeech = /no speech/i.test(reason);
+    let note = "Unmeasurable — retake closer to the mic.";
+    if (isClipping) note = "Unmeasurable — input is distorting. Move back from the mic.";
+    else if (isShort) note = "Unmeasurable — too short to score.";
+    else if (isNoSpeech) note = "Unmeasurable — no speech detected.";
+    return {
+      score: null,
+      rawScore: null,
+      capped: false,
+      capReasons: [],
+      verdict: "unmeasurable",
+      verdictLabel: "Retake Recommended",
+      badgeTone: "block",
+      note,
+      guardReason: reason,
+      noisyWarning: false,
+      topFix: reason,
+      highestLeverage: null,
+      components: null,
+      tiles: [
+        { key: "pace", label: "Pace", statusText: "Not measured", statusTone: "muted", copy: "Not measured" },
+        { key: "closes", label: "Closes", statusText: "Not measured", statusTone: "muted", copy: "Not measured" },
+        { key: "range", label: "Range", statusText: "Not measured", statusTone: "muted", copy: "Not measured" },
+        { key: "pauses", label: "Pauses", statusText: "Not measured", statusTone: "muted", copy: "Not measured" }
+      ]
+    };
+  }
+
+  const wpm = Number(metrics.displayWpm) || 0;
+  const trailingCount = Math.max(metrics.trailingOffCount || 0, metrics.trailingOff ? 1 : 0);
+  const risingCount = Math.max(metrics.risingEndings || 0, metrics.uptalkCue ? 1 : 0);
+  const problemCloses = trailingCount + risingCount;
+  const clauseCount = Math.max(metrics.clauseCount || 0, problemCloses);
+  const fallingGood = Math.max(0, clauseCount - problemCloses);
+  const intentionalPauses = metrics.intentionalPauseCount || 0;
+  const pauseCount = metrics.pauseCount || 0;
+  const rushedStretch = Boolean(metrics.rushedStretch);
+  const pitchSt = Number(metrics.pitchSpreadSt) || 0;
+
+  // Component 1: Closes (30%)
+  let closesScore = 100;
+  if (metrics.uptalkCue && metrics.trailingOff) {
+    closesScore = 0;
+  } else if (problemCloses === 0) {
+    closesScore = 100;
+  } else if (problemCloses === 1) {
+    closesScore = 50;
+  } else {
+    closesScore = Math.max(0, 50 - (problemCloses - 1) * 25);
+  }
+
+  // Component 2: Pace (25%)
+  let paceScore = 0;
+  if (wpm >= 135 && wpm <= 155) paceScore = 100;
+  else if ((wpm >= 125 && wpm <= 134) || (wpm >= 156 && wpm <= 165)) paceScore = 75;
+  else if ((wpm >= 120 && wpm <= 124) || (wpm >= 166 && wpm <= 175)) paceScore = 50;
+  else paceScore = 0;
+
+  // Component 3: Pauses (25%)
+  let pausesScore = 0;
+  if (rushedStretch || pauseCount === 0) pausesScore = 0;
+  else if (intentionalPauses >= 2) pausesScore = 100;
+  else if (intentionalPauses === 1) pausesScore = 75;
+  else pausesScore = 50;
+
+  // Component 4: Pitch Range (20%)
+  let rangeScore = 25;
+  if (pitchSt >= 5) rangeScore = 100;
+  else if (pitchSt >= 4) rangeScore = 75;
+  else if (pitchSt >= 3) rangeScore = 50;
+  else rangeScore = 25;
+
+  const rawScore = Math.round(
+    0.30 * closesScore +
+    0.25 * paceScore +
+    0.25 * pausesScore +
+    0.20 * rangeScore
+  );
+
+  // Strict C-suite hard caps (never award false Board-Ready >= 85)
+  const capReasons = [];
+  if (trailingCount > 0) capReasons.push("trailing close");
+  if (risingCount > 0) capReasons.push("rising close");
+  if (rushedStretch) capReasons.push("rushed stretch");
+  if (wpm < 120 || wpm > 170) capReasons.push("pace outside 120–170 WPM");
+
+  const capped = capReasons.length > 0 && rawScore > 84;
+  const score = capReasons.length > 0 ? Math.min(rawScore, 84) : rawScore;
+
+  // Plain-English tile copy & fix sentences (Iris Spec §5.4)
+  let paceCopy = "Commanding pace · " + wpm + " WPM";
+  let paceFix = "";
+  if (wpm > 165) {
+    paceCopy = "Rushed · " + wpm + " WPM — breathe at clauses";
+    paceFix = "slow down and breathe at clauses";
+  } else if (wpm >= 156) {
+    paceCopy = "Slightly quick · " + wpm + " WPM — breathe at periods";
+    paceFix = "slow slightly and breathe at periods";
+  } else if (wpm >= 120 && wpm <= 134) {
+    paceCopy = "Measured · " + wpm + " WPM — lift slightly";
+    paceFix = "lift pace slightly toward 145 WPM";
+  } else if (wpm < 120) {
+    paceCopy = "Slow · " + wpm + " WPM — tighten pauses";
+    paceFix = "tighten pauses and lift pace";
+  }
+
+  let closesCopy = clauseCount > 0
+    ? "Strong downward landing · " + fallingGood + "/" + clauseCount
+    : "Strong downward landing";
+  let closesFix = "";
+  if (trailingCount > 0) {
+    closesCopy = "Trailed off on " + trailingCount + " close" + (trailingCount > 1 ? "s" : "") + " — hold last word";
+    closesFix = "hold breath through the last word on your closes";
+  } else if (risingCount > 0) {
+    closesCopy = "Pitch rose on " + risingCount + " close" + (risingCount > 1 ? "s" : "") + " — land low";
+    closesFix = "drop pitch on your final word";
+  }
+
+  let rangeCopy = "Dynamic vocal range";
+  let rangeFix = "";
+  if (pitchSt < 4) {
+    rangeCopy = "Flat / monotone — punch key nouns";
+    rangeFix = "punch key nouns with more pitch contrast";
+  } else if (pitchSt < 5) {
+    rangeCopy = "Moderate range — punch key nouns";
+    rangeFix = "punch key nouns with more pitch contrast";
+  }
+
+  let pausesCopy = "Deliberate executive pauses";
+  let pausesFix = "";
+  if (rushedStretch) {
+    const stretch = Math.round(metrics.maxStretchSec || 18);
+    pausesCopy = "Ran " + stretch + "s without a pause — break it up";
+    pausesFix = "drop a clean 1s pause every 15s";
+  } else if (pauseCount === 0) {
+    pausesCopy = "Wall of sound — insert 0.5s beats";
+    pausesFix = "insert 0.5s beats between ideas";
+  } else if (intentionalPauses === 0) {
+    pausesCopy = "No full beats — hold 0.8s at periods";
+    pausesFix = "add 0.8s beats at periods";
+  } else if (intentionalPauses === 1) {
+    pausesCopy = "Only 1 beat — add 0.5s pauses at commas";
+    pausesFix = "add 0.5s beats at commas";
+  }
+
+  // Highest-leverage fix: lowest component score; tie order Closes -> Pauses -> Pace -> Range
+  const ranked = [
+    { key: "closes", score: closesScore, fix: closesFix, order: 0 },
+    { key: "pauses", score: pausesScore, fix: pausesFix, order: 1 },
+    { key: "pace", score: paceScore, fix: paceFix, order: 2 },
+    { key: "range", score: rangeScore, fix: rangeFix, order: 3 }
+  ].sort((a, b) => a.score - b.score || a.order - b.order);
+
+  const weakest = ranked[0];
+  const topFix = weakest.fix || "hold steady authority through Take 2";
+
+  // Verdict badges (CPO Ratified: >=85 Board-Ready, 70-84 One Fix Needed, <70 Retake Recommended)
+  let verdict = "retake";
+  let verdictLabel = "Retake Recommended";
+  let badgeTone = "block";
+  let note = "Retake: " + topFix + ". Multiple gaps are costing authority.";
+
+  if (score >= 85) {
+    verdict = "board-ready";
+    verdictLabel = "Board-Ready";
+    badgeTone = "ok";
+    note = slot === "warmup"
+      ? "Clear, grounded authority. Ready for Drill."
+      : "Clear, grounded authority. Ready for Scorecard.";
+  } else if (score >= 70) {
+    verdict = "one-fix";
+    verdictLabel = "One Fix Needed";
+    badgeTone = "warn";
+    note = "One fix: " + topFix + ".";
+  }
+
+  const tiles = [
+    {
+      key: "pace",
+      label: "Pace",
+      statusText: paceScore === 100 ? "On target" : "Fix",
+      statusTone: paceScore === 100 ? "ok" : paceScore >= 75 ? "warn" : "block",
+      copy: paceCopy
+    },
+    {
+      key: "closes",
+      label: "Closes",
+      statusText: closesScore === 100 ? "On target" : "Fix",
+      statusTone: closesScore === 100 ? "ok" : closesScore >= 50 ? "warn" : "block",
+      copy: closesCopy
+    },
+    {
+      key: "range",
+      label: "Range",
+      statusText: rangeScore === 100 ? "On target" : "Fix",
+      statusTone: rangeScore === 100 ? "ok" : rangeScore >= 75 ? "warn" : "block",
+      copy: rangeCopy
+    },
+    {
+      key: "pauses",
+      label: "Pauses",
+      statusText: pausesScore === 100 ? "On target" : "Fix",
+      statusTone: pausesScore === 100 ? "ok" : pausesScore >= 75 ? "warn" : "block",
+      copy: pausesCopy
+    }
+  ];
+
+  return {
+    score,
+    rawScore,
+    capped,
+    capReasons,
+    verdict,
+    verdictLabel,
+    badgeTone,
+    note,
+    guardReason: null,
+    noisyWarning: Boolean(metrics.noisyWarning),
+    topFix,
+    highestLeverage: weakest.key,
+    components: {
+      closes: { score: closesScore, weight: 0.30 },
+      pace: { score: paceScore, weight: 0.25 },
+      pauses: { score: pausesScore, weight: 0.25 },
+      range: { score: rangeScore, weight: 0.20 }
+    },
+    tiles
+  };
+}
+
+/**
+ * Live Trailing-Silence Voice-Activity Auto-Stop State Machine.
+ * CPO Ratified Defaults:
+ * - Warm-Up: 1.8s trailing silence, countdown visible at 0.7s, guard >= 1.5s speech + >= 75% expected read time.
+ * - Drill: 2.5s trailing silence, countdown visible at 0.8s, guard >= 1.5s speech.
+ * - Instant cancel on >= 120ms voiced speech so natural 0.4–1.0s executive pauses NEVER clip.
+ */
+export class AutoStopDetector {
+  constructor({
+    mode = "warmup",
+    expectedReadSec = 0,
+    silenceTriggerSec,
+    countdownStartSec,
+    minSpeechSec = 1.5,
+    minReadFraction = 0.75,
+    cancelVoiceSec = 0.12,
+    hardCapSec
+  } = {}) {
+    this.mode = mode;
+    this.silenceTriggerSec = silenceTriggerSec ?? (mode === "warmup" ? 1.8 : 2.5);
+    this.countdownStartSec = countdownStartSec ?? (mode === "warmup" ? 0.7 : 0.8);
+    this.minSpeechSec = minSpeechSec;
+    this.minElapsedSec = mode === "warmup" ? Math.max(minSpeechSec, expectedReadSec * minReadFraction) : minSpeechSec;
+    this.cancelVoiceSec = cancelVoiceSec;
+    this.hardCapSec = hardCapSec ?? (mode === "warmup" ? 120 : 180);
+
+    this.reset();
+  }
+
+  reset() {
+    this.lastSec = null;
+    this.elapsedSec = 0;
+    this.speechSec = 0;
+    this.silenceSec = 0;
+    this.voicedStreakSec = 0;
+    this.noiseFloorDb = -58;
+    this.floorSamples = [];
+    this.state = "recording"; // recording | finishing | stopped
+    this.stopped = false;
+  }
+
+  update({ db, nowSec }) {
+    if (this.stopped) {
+      return { state: "stopped", armed: true, remainingSec: 0, progress: 1, cancelled: false, reason: "auto-stop" };
+    }
+
+    const dt = this.lastSec === null ? 0.043 : Math.max(0, Math.min(0.5, nowSec - this.lastSec));
+    this.lastSec = nowSec;
+    this.elapsedSec = Math.max(this.elapsedSec + dt, nowSec);
+
+    if (this.elapsedSec >= this.hardCapSec) {
+      this.stopped = true;
+      this.state = "stopped";
+      return { state: "stopped", armed: true, remainingSec: 0, progress: 1, cancelled: false, reason: "hard-cap" };
+    }
+
+    // Track adaptive noise floor from lower-energy frames
+    if (this.floorSamples.length < 25) {
+      this.floorSamples.push(db);
+      const sorted = [...this.floorSamples].sort((a, b) => a - b);
+      this.noiseFloorDb = sorted[Math.floor(sorted.length * 0.25)];
+    } else if (db < this.noiseFloorDb + 4) {
+      this.noiseFloorDb = this.noiseFloorDb * 0.94 + db * 0.06;
+    }
+
+    const voiceThresholdDb = Math.max(-48, Math.min(-18, this.noiseFloorDb + 6));
+    const isVoiced = db > voiceThresholdDb;
+
+    let cancelled = false;
+    if (isVoiced) {
+      this.speechSec += dt;
+      this.voicedStreakSec += dt;
+      if (this.voicedStreakSec >= this.cancelVoiceSec) {
+        if (this.state === "finishing") cancelled = true;
+        this.silenceSec = 0;
+        this.state = "recording";
+      }
+    } else {
+      this.voicedStreakSec = 0;
+      const armed = this.speechSec >= this.minSpeechSec && this.elapsedSec >= this.minElapsedSec;
+      if (armed) {
+        this.silenceSec += dt;
+      } else {
+        this.silenceSec = 0;
+      }
+    }
+
+    const armed = this.speechSec >= this.minSpeechSec && this.elapsedSec >= this.minElapsedSec;
+    if (armed && this.silenceSec >= this.silenceTriggerSec) {
+      this.stopped = true;
+      this.state = "stopped";
+      return { state: "stopped", armed: true, remainingSec: 0, progress: 1, cancelled: false, reason: "auto-stop" };
+    }
+
+    if (armed && this.silenceSec >= this.countdownStartSec) {
+      this.state = "finishing";
+      const remainingSec = Math.max(0, this.silenceTriggerSec - this.silenceSec);
+      const span = Math.max(0.1, this.silenceTriggerSec - this.countdownStartSec);
+      const progress = Math.min(1, Math.max(0, (this.silenceSec - this.countdownStartSec) / span));
+      return { state: "finishing", armed: true, remainingSec, progress, cancelled: false, reason: null };
+    }
+
+    return {
+      state: "recording",
+      armed,
+      remainingSec: this.silenceTriggerSec,
+      progress: 0,
+      cancelled,
+      reason: null
+    };
+  }
+}

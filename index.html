@@ -14,10 +14,16 @@
     <header class="app-header">
       <div class="header-inner">
         <span class="wordmark" aria-hidden="true">Speech Coach</span>
-        <nav class="mode-tabs" role="tablist" aria-label="Coach modes">
-          <button id="tab-warmup" class="mode-tab" role="tab" aria-selected="true" aria-controls="panel-warmup" data-mode="warmup" type="button">Warm-Up</button>
-          <button id="tab-drill" class="mode-tab" role="tab" aria-selected="false" aria-controls="panel-drill" data-mode="drill" type="button">Drill</button>
-          <button id="tab-scorecard" class="mode-tab" role="tab" aria-selected="false" aria-controls="panel-scorecard" data-mode="scorecard" type="button">Scorecard</button>
+        <nav class="mode-tabs" role="tablist" aria-label="Coach steps">
+          <button id="tab-warmup" class="mode-tab" role="tab" aria-selected="true" aria-controls="panel-warmup" data-mode="warmup" type="button" aria-label="Step 1 of 3, Warm-Up, calibrate pace and landing, 2 minutes">
+            <span class="tab-num" aria-hidden="true">1</span><span class="tab-label">Warm-Up</span><span id="check-warmup" class="tab-check hidden" aria-hidden="true">✓</span>
+          </button>
+          <button id="tab-drill" class="mode-tab" role="tab" aria-selected="false" aria-controls="panel-drill" data-mode="drill" type="button" aria-label="Step 2 of 3, Drill, practice Take 1 then Take 2">
+            <span class="tab-num" aria-hidden="true">2</span><span class="tab-label">Drill</span><span id="check-drill" class="tab-check hidden" aria-hidden="true">✓</span>
+          </button>
+          <button id="tab-scorecard" class="mode-tab" role="tab" aria-selected="false" aria-controls="panel-scorecard" data-mode="scorecard" type="button" aria-label="Step 3 of 3, Scorecard, rate, log Watch List, track trend">
+            <span class="tab-num" aria-hidden="true">3</span><span class="tab-label">Scorecard</span><span id="check-scorecard" class="tab-check hidden" aria-hidden="true">✓</span>
+          </button>
         </nav>
         <select id="day-select" class="day-select" aria-label="Weekday set">
           <option value="mon">Mon</option>
@@ -31,18 +37,30 @@
 
     <div id="sr-live" class="sr-only" aria-live="polite"></div>
 
-    <!-- MODE 1: WARM-UP (3-zone 100dvh teleprompter) -->
+    <!-- MODE 1: WARM-UP (3-zone 100dvh teleprompter -> in-place Verdict) -->
     <section id="panel-warmup" class="stage-panel" role="tabpanel" aria-labelledby="tab-warmup">
-      <!-- ZONE 2: OPEN TELEPROMPTER READING STAGE -->
       <div id="warmup-stage" class="teleprompter-stage">
         <div class="teleprompter-inner">
-          <p id="warmup-paragraph" class="reading-text" aria-label="Warm-up passage"></p>
-          <p id="cue-legend" class="cue-legend"><u>word</u> = stress · · = breath · ↓ = drop pitch</p>
+          <!-- Sticky 1-line cue key + quiet Weekly Benchmark toggle -->
+          <div id="cue-key" class="cue-key">
+            <div class="cue-key-items" aria-label="Cue key: bold underline means stress, vertical bar means beat, drop chip means land low">
+              <span class="cue-key-item"><strong class="key-stress">Bold</strong> stress</span>
+              <span class="cue-key-sep" aria-hidden="true">·</span>
+              <span class="cue-key-item"><span class="cue-beat-sample" aria-hidden="true"></span> beat</span>
+              <span class="cue-key-sep" aria-hidden="true">·</span>
+              <span class="cue-key-item"><span class="cue-drop-sample" aria-hidden="true">↓ DROP</span> land low</span>
+            </div>
+            <button id="btn-benchmark-toggle" class="benchmark-pill" type="button" aria-pressed="false" title="Switch to fixed weekly benchmark passage">Weekly</button>
+          </div>
+
+          <div id="warmup-reading-wrap">
+            <p id="warmup-paragraph" class="reading-text" aria-label="Warm-up passage"></p>
+          </div>
+
+          <div id="warmup-verdict" class="verdict-card hidden" aria-label="Warm-Up performance verdict"></div>
 
           <div id="banner-slot" class="status-slot hidden"></div>
           <div id="undo-slot" class="status-slot hidden"></div>
-
-          <div id="warmup-result" class="result-card hidden"></div>
         </div>
 
         <div id="warmup-countdown" class="countdown-pill hidden" role="status" aria-live="polite">
@@ -57,7 +75,8 @@
           <div id="warmup-level-fill" class="dock-level-fill"></div>
         </div>
         <div class="dock-inner">
-          <div class="dock-controls">
+          <!-- Ready Controls -->
+          <div id="warmup-controls-ready" class="dock-controls">
             <div class="pace-pills" role="group" aria-label="Pace WPM">
               <button class="pace-btn" type="button" data-wpm="140" aria-pressed="false">140</button>
               <button class="pace-btn" type="button" data-wpm="155" aria-pressed="true">155</button>
@@ -66,28 +85,50 @@
             <button id="btn-cues" class="cue-toggle" type="button" aria-pressed="true">Cues</button>
             <span id="warmup-timer" class="dock-timer">2:00</span>
           </div>
-          <button id="btn-warmup-cta" class="btn-cta" type="button">Start Warm-up</button>
+
+          <!-- Recording / Finishing Controls -->
+          <div id="warmup-controls-rec" class="dock-controls hidden">
+            <span id="warmup-rec-status" class="dock-status">Recording · auto-stop 1.8s</span>
+            <button id="btn-warmup-autostop" class="cue-toggle" type="button" aria-pressed="true">Auto-stop</button>
+            <span id="warmup-rec-timer" class="dock-timer">0:00</span>
+          </div>
+
+          <!-- Verdict Controls -->
+          <div id="warmup-controls-verdict" class="dock-controls hidden">
+            <span id="warmup-verdict-meta" class="dock-status">Warm-Up · take 1 today</span>
+            <span id="warmup-verdict-dur" class="dock-timer">0:00</span>
+          </div>
+
+          <!-- CTA Area: single full-width button or side-by-side Verdict pair -->
+          <div id="warmup-cta-single">
+            <button id="btn-warmup-cta" class="btn-cta" type="button">Start Warm-Up</button>
+          </div>
+          <div id="warmup-cta-pair" class="cta-pair hidden">
+            <button id="btn-warmup-left" class="btn-cta" type="button">Retake Warm-Up</button>
+            <button id="btn-warmup-right" class="btn-cta-secondary" type="button">2 Drill →</button>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- MODE 2: CORE DRILL (3-zone 100dvh prompt stage) -->
+    <!-- MODE 2: CORE DRILL (3-zone 100dvh prompt stage -> in-place Verdict) -->
     <section id="panel-drill" class="stage-panel hidden" role="tabpanel" aria-labelledby="tab-drill">
       <div id="drill-stage" class="teleprompter-stage">
         <div class="teleprompter-inner">
-          <div class="prompt-head">
-            <span id="drill-category" class="prompt-kicker"></span>
-            <button id="btn-edit-prompt" class="btn-ghost" type="button">Edit</button>
-          </div>
-          <p id="drill-prompt-display" class="prompt-text"></p>
-          <div id="drill-prompt-editor" class="prompt-editor hidden">
-            <label for="drill-prompt-input" class="sr-only">Custom prompt</label>
-            <input id="drill-prompt-input" class="text-input" type="text" />
-            <button id="btn-save-prompt" class="btn-secondary" type="button">Save</button>
+          <div id="drill-prompt-wrap">
+            <div class="prompt-head">
+              <span id="drill-category" class="prompt-kicker"></span>
+              <button id="btn-edit-prompt" class="btn-ghost" type="button">Edit</button>
+            </div>
+            <p id="drill-prompt-display" class="prompt-text"></p>
+            <div id="drill-prompt-editor" class="prompt-editor hidden">
+              <label for="drill-prompt-input" class="sr-only">Custom prompt</label>
+              <input id="drill-prompt-input" class="text-input" type="text" />
+              <button id="btn-save-prompt" class="btn-secondary" type="button">Save</button>
+            </div>
           </div>
 
-          <div id="drill-take1-card" class="result-card hidden"></div>
-          <div id="drill-compare-card" class="result-card hidden"></div>
+          <div id="drill-verdict" class="verdict-card hidden" aria-label="Drill performance verdict"></div>
         </div>
       </div>
 
@@ -97,10 +138,17 @@
         </div>
         <div class="dock-inner">
           <div class="dock-controls">
-            <span id="drill-status" class="dock-status">Take 1</span>
+            <span id="drill-status" class="dock-status">Take 1 · unscripted rep</span>
+            <button id="btn-drill-autostop" class="cue-toggle" type="button" aria-pressed="true">Auto-stop</button>
             <span id="drill-timer" class="dock-timer">0:00</span>
           </div>
-          <button id="btn-drill-cta" class="btn-cta" type="button">Record Take 1</button>
+          <div id="drill-cta-single">
+            <button id="btn-drill-cta" class="btn-cta" type="button">Record Take 1</button>
+          </div>
+          <div id="drill-cta-pair" class="cta-pair hidden">
+            <button id="btn-drill-left" class="btn-cta" type="button">Retake Take 1</button>
+            <button id="btn-drill-right" class="btn-cta-secondary" type="button">Record Take 2 →</button>
+          </div>
         </div>
       </div>
     </section>
@@ -108,6 +156,16 @@
     <!-- MODE 3: SCORECARD & HISTORY -->
     <section id="panel-scorecard" class="scorecard-panel hidden" role="tabpanel" aria-labelledby="tab-scorecard">
       <div class="scorecard-inner">
+        <!-- Calibration -> Drill Transfer + Separate Weekly Benchmark Trend -->
+        <article id="scorecard-transfer-card" class="surface-card">
+          <div class="card-header">
+            <h2 class="section-heading">Readiness Trend</h2>
+            <span class="caption">Warm-Up calibration vs Drill</span>
+          </div>
+          <div id="scorecard-transfer-row" class="transfer-row"></div>
+          <div id="benchmark-trend-wrap" class="benchmark-wrap"></div>
+        </article>
+
         <article class="surface-card">
           <div class="card-header">
             <h2 class="section-heading">Scorecard (1–5)</h2>
@@ -155,7 +213,7 @@
         <section class="privacy-strip" aria-label="Transcript options">
           <label class="toggle-label" for="toggle-transcript">
             <input id="toggle-transcript" type="checkbox" />
-            <span>Live browser transcript (off by default)</span>
+            <span id="transcript-toggle-label">Live browser transcript (off by default)</span>
           </label>
           <p id="transcript-disclosure" class="caption hidden">
             Opt-in: audio is sent to your browser speech service while enabled.

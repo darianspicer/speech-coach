@@ -1,15 +1,18 @@
-// Speech Coach v1 — IndexedDB Local Persistence + 30-Session Audio Ring Buffer
-// Stores: takes, sessions, watchlist, meta. Zero streaks, zero network calls.
+// Speech Coach v3 — IndexedDB Local Persistence + 30-Session Audio Ring Buffer
+// Stores: takes, sessions, watchlist, meta (passageHistory, benchmarkHistory, dailyProgress). Zero network calls.
 
 const DB_NAME = "speech-coach-db";
 const DB_VERSION = 1;
 const MAX_AUDIO_SESSIONS = 30;
 const PREF_KEY = "speech-coach-prefs-v1";
+const PASSAGE_HISTORY_RETENTION_MS = 60 * 24 * 60 * 60 * 1000;
 
 export const DEFAULT_PREFS = {
   pacerWpm: 155,
   lastMode: "warmup",
-  transcriptOptIn: false
+  transcriptOptIn: false,
+  autoStop: true,
+  cuesOn: true
 };
 
 export function loadPrefs() {
@@ -18,14 +21,15 @@ export function loadPrefs() {
     if (!raw) return { ...DEFAULT_PREFS };
     const parsed = JSON.parse(raw);
     return {
-      // v1 shipped 135/145 (default 145). Migrate legacy choices onto 140/155/170 (default 155).
       pacerWpm: [140, 155, 170].includes(parsed.pacerWpm)
         ? parsed.pacerWpm
         : parsed.pacerWpm === 135
           ? 140
           : 155,
       lastMode: ["warmup", "drill", "scorecard"].includes(parsed.lastMode) ? parsed.lastMode : "warmup",
-      transcriptOptIn: Boolean(parsed.transcriptOptIn)
+      transcriptOptIn: Boolean(parsed.transcriptOptIn),
+      autoStop: typeof parsed.autoStop === "boolean" ? parsed.autoStop : true,
+      cuesOn: typeof parsed.cuesOn === "boolean" ? parsed.cuesOn : true
     };
   } catch {
     return { ...DEFAULT_PREFS };
@@ -206,6 +210,48 @@ class LocalStore {
     return this.delete("watchlist", id);
   }
 
+  // Passage rotation history (14-day no-repeat cooldown)
+  async getPassageHistory() {
+    const rec = await this.get("meta", "passageHistory");
+    return rec && Array.isArray(rec.value) ? rec.value : [];
+  }
+
+  async recordPassageUse(passageId, usedAtMs = Date.now()) {
+    const history = await this.getPassageHistory();
+    const cutoff = usedAtMs - PASSAGE_HISTORY_RETENTION_MS;
+    const next = history.filter((h) => h && h.usedAtMs >= cutoff);
+    next.push({ passageId, usedAtMs });
+    await this.put("meta", { key: "passageHistory", value: next });
+    return next;
+  }
+
+  // Fixed Weekly Benchmark trend history (separate from daily sight-reading)
+  async getBenchmarkHistory() {
+    const rec = await this.get("meta", "benchmarkHistory");
+    const list = rec && Array.isArray(rec.value) ? rec.value : [];
+    return list.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+  }
+
+  async saveBenchmarkTake(entry) {
+    const list = await this.getBenchmarkHistory();
+    const next = [entry, ...list.filter((b) => b.id !== entry.id)].slice(0, 52);
+    await this.put("meta", { key: "benchmarkHistory", value: next });
+    return next;
+  }
+
+  // Daily step completion checkmarks (resets each calendar day)
+  async getDailyProgress(dateStr) {
+    const rec = await this.get("meta", "dailyProgress:" + dateStr);
+    return rec && rec.value
+      ? rec.value
+      : { warmupDone: false, warmupScore: null, drillDone: false, bestDrillScore: null, scorecardDone: false };
+  }
+
+  async saveDailyProgress(dateStr, progress) {
+    await this.put("meta", { key: "dailyProgress:" + dateStr, value: progress });
+    return progress;
+  }
+
   async enforceAudioRingBuffer(maxSessions = MAX_AUDIO_SESSIONS) {
     const sessions = await this.listSessions();
     if (sessions.length <= maxSessions) return 0;
@@ -222,10 +268,12 @@ class LocalStore {
   }
 
   async exportJson() {
-    const [sessions, watchlist, takes] = await Promise.all([
+    const [sessions, watchlist, takes, passageHistory, benchmarkHistory] = await Promise.all([
       this.listSessions(),
       this.listWatchItems(),
-      this.getAll("takes")
+      this.getAll("takes"),
+      this.getPassageHistory(),
+      this.getBenchmarkHistory()
     ]);
     const takeMeta = takes.map(({ blob, ...rest }) => ({ ...rest, hasAudioBlob: Boolean(blob) }));
     const payload = {
@@ -234,7 +282,9 @@ class LocalStore {
       exportedAt: new Date().toISOString(),
       sessions,
       watchlist,
-      takes: takeMeta
+      takes: takeMeta,
+      passageHistory,
+      benchmarkHistory
     };
     await this.put("meta", { key: "lastExportAt", value: payload.exportedAt }).catch(() => {});
     return JSON.stringify(payload, null, 2);
@@ -266,6 +316,12 @@ class LocalStore {
         await this.put("watchlist", w);
         importedWatch++;
       }
+    }
+    if (Array.isArray(parsed.passageHistory)) {
+      await this.put("meta", { key: "passageHistory", value: parsed.passageHistory });
+    }
+    if (Array.isArray(parsed.benchmarkHistory)) {
+      await this.put("meta", { key: "benchmarkHistory", value: parsed.benchmarkHistory });
     }
     return { importedSessions, importedWatch };
   }
