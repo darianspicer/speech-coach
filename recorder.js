@@ -1,7 +1,7 @@
 // Speech Coach v1 — Mic, AudioContext Gesture Unlock, MediaRecorder Codec Probe + WAV Fallback
 // Optional webkitSpeechRecognition is OFF by default; graceful fallback to Acoustic-Only Mode.
 
-import { yinPitchFrame, resampleTo16k, TARGET_SR } from "./dsp.js";
+import { yinPitchFrame, resampleTo16k, TARGET_SR } from "./dsp.js?v=4.1.1";
 
 export const MIME_PROBE_ORDER = [
   "audio/mp4;codecs=mp4a.40.2",
@@ -89,9 +89,20 @@ export class SpeechRecorder {
     this._resumeAttemptedAt = 0;
   }
 
+  _setAudioSessionRecord() {
+    try {
+      if (typeof navigator !== "undefined" && navigator.audioSession && "type" in navigator.audioSession) {
+        navigator.audioSession.type = "play-and-record";
+      }
+    } catch {
+      // Feature-detected; safe to ignore when unsupported
+    }
+  }
+
   // Synchronous iOS Safari unlock: call directly inside the tap handler BEFORE any await.
   // Creates the AudioContext and kicks off resume() while the user gesture is still active.
   unlockFromGesture() {
+    this._setAudioSessionRecord();
     try {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (!Ctx) return;
@@ -146,6 +157,7 @@ export class SpeechRecorder {
       throw err;
     }
 
+    this._setAudioSessionRecord();
     await this.ensureAudioContext();
 
     this.stream = await navigator.mediaDevices.getUserMedia({
@@ -495,7 +507,10 @@ export class ClipPlayer {
     this.onStopExternal = onStopExternal;
     this.bufferCache = new Map(); // key -> AudioBuffer (LRU max 3)
     this.cueBufferCache = new Map(); // key -> AudioBuffer for tiny static cue clips
+    this.rawUrlCache = new Map(); // key -> ArrayBuffer (prefetched without creating AudioContext)
     this.maxBuffers = 3;
+    this._ownCtx = null;
+    this._fallbackAudio = null;
     this.activeSource = null;
     this.activeTimers = [];
     this.playingKey = null;
@@ -515,14 +530,24 @@ export class ClipPlayer {
   _ensureCtxSync() {
     let ctx = this.getAudioContext ? this.getAudioContext() : null;
     if (!ctx || ctx.state === "closed") {
-      const Ctx = typeof window !== "undefined" ? (window.AudioContext || window.webkitAudioContext) : null;
-      if (!Ctx) return null;
-      ctx = new Ctx();
+      if (!this._ownCtx || this._ownCtx.state === "closed") {
+        const Ctx = typeof window !== "undefined" ? (window.AudioContext || window.webkitAudioContext) : null;
+        if (!Ctx) return null;
+        this._ownCtx = new Ctx();
+      }
+      ctx = this._ownCtx;
     }
     if (ctx.state === "suspended" || ctx.state === "interrupted") {
       try {
         const p = ctx.resume();
         if (p && typeof p.catch === "function") p.catch(() => {});
+      } catch {}
+      try {
+        const b = ctx.createBuffer(1, 1, ctx.sampleRate);
+        const s = ctx.createBufferSource();
+        s.buffer = b;
+        s.connect(ctx.destination);
+        s.start(0);
       } catch {}
     }
     return ctx;
@@ -579,6 +604,14 @@ export class ClipPlayer {
         this.activeSource.disconnect();
       } catch {}
       this.activeSource = null;
+    }
+    if (this._fallbackAudio) {
+      try {
+        this._fallbackAudio.onended = null;
+        this._fallbackAudio.onerror = null;
+        this._fallbackAudio.pause();
+        this._fallbackAudio.currentTime = 0;
+      } catch {}
     }
     const wasPlaying = this.playingKey;
     this.playingKey = null;
@@ -712,17 +745,34 @@ export class ClipPlayer {
     return true;
   }
 
+  // Pure network prefetch: downloads raw bytes without creating an AudioContext (0 contexts on page load).
+  async prefetchUrl(key, url) {
+    if (!key || !url) return null;
+    if (this.rawUrlCache.has(key)) return this.rawUrlCache.get(key);
+    try {
+      const resp = await fetch(url);
+      if (!resp.ok) return null;
+      const arr = await resp.arrayBuffer();
+      this.rawUrlCache.set(key, arr);
+      return arr;
+    } catch {
+      return null;
+    }
+  }
+
   async preloadUrl(key, url) {
     if (!key || !url) return null;
     if (this.cueBufferCache.has(key)) return this.cueBufferCache.get(key);
     const ctx = this._ensureCtxSync();
     if (!ctx) return null;
     try {
-      const resp = await fetch(url);
-      if (!resp.ok) return null;
-      const arr = await resp.arrayBuffer();
+      const raw = this.rawUrlCache.has(key)
+        ? this.rawUrlCache.get(key)
+        : await this.prefetchUrl(key, url);
+      if (!raw) return null;
+      const copy = raw.slice(0);
       const decoded = await new Promise((resolve, reject) => {
-        const p = ctx.decodeAudioData(arr, resolve, reject);
+        const p = ctx.decodeAudioData(copy, resolve, reject);
         if (p && typeof p.then === "function") p.then(resolve, reject);
       });
       if (!decoded) return null;
@@ -733,8 +783,45 @@ export class ClipPlayer {
     }
   }
 
+  async _playWithHtmlAudio(url, playTag, mySeq, onEnded) {
+    if (typeof Audio === "undefined") return false;
+    try {
+      if (!this._fallbackAudio) {
+        this._fallbackAudio = new Audio();
+        this._fallbackAudio.setAttribute("playsinline", "");
+        this._fallbackAudio.playsInline = true;
+      }
+      const el = this._fallbackAudio;
+      el.src = url;
+      el.currentTime = 0;
+      this.playingKey = playTag;
+      if (this.onStateChange) this.onStateChange({ playing: true, key: playTag });
+      el.onended = () => {
+        if (mySeq !== this._seqId) return;
+        this.playingKey = null;
+        if (this.onStateChange) this.onStateChange({ playing: false, key: null });
+        if (onEnded) onEnded();
+      };
+      el.onerror = () => {
+        if (mySeq !== this._seqId) return;
+        this.playingKey = null;
+        if (this.onStateChange) this.onStateChange({ playing: false, key: null });
+        if (onEnded) onEnded();
+      };
+      await el.play();
+      if (mySeq !== this._seqId) {
+        try { el.pause(); } catch {}
+        return false;
+      }
+      return true;
+    } catch {
+      if (mySeq === this._seqId) this.stop();
+      return false;
+    }
+  }
+
   async playUrl(key, url, { playTag = key, onEnded = null } = {}) {
-    if (this.playingKey === playTag && this.activeSource) {
+    if (this.playingKey === playTag && (this.activeSource || (this._fallbackAudio && !this._fallbackAudio.paused))) {
       this.stop();
       return false;
     }
@@ -743,37 +830,44 @@ export class ClipPlayer {
     this._setAudioSessionPlayback();
     const mySeq = this._seqId;
     const ctx = this._ensureCtxSync();
-    if (!ctx) return false;
 
-    const buf = this.cueBufferCache.has(key)
-      ? this.cueBufferCache.get(key)
-      : await this.preloadUrl(key, url);
-    if (mySeq !== this._seqId || !buf) return false;
+    if (ctx) {
+      const buf = this.cueBufferCache.has(key)
+        ? this.cueBufferCache.get(key)
+        : await this.preloadUrl(key, url);
+      if (mySeq !== this._seqId) return false;
 
-    if (ctx.state === "suspended" || ctx.state === "interrupted") {
-      try { await ctx.resume(); } catch {}
+      if (buf) {
+        if (ctx.state === "suspended" || ctx.state === "interrupted") {
+          try { await ctx.resume(); } catch {}
+        }
+        if (mySeq !== this._seqId) return false;
+
+        if (ctx.state === "running") {
+          try {
+            const src = ctx.createBufferSource();
+            src.buffer = buf;
+            src.connect(ctx.destination);
+            this.activeSource = src;
+            this.playingKey = playTag;
+            if (this.onStateChange) this.onStateChange({ playing: true, key: playTag });
+            src.onended = () => {
+              if (mySeq !== this._seqId) return;
+              this.activeSource = null;
+              this.playingKey = null;
+              if (this.onStateChange) this.onStateChange({ playing: false, key: null });
+              if (onEnded) onEnded();
+            };
+            src.start(0);
+            return true;
+          } catch {
+            // fall through to HTMLAudio fallback below
+          }
+        }
+      }
     }
+
     if (mySeq !== this._seqId) return false;
-
-    try {
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      src.connect(ctx.destination);
-      this.activeSource = src;
-      this.playingKey = playTag;
-      if (this.onStateChange) this.onStateChange({ playing: true, key: playTag });
-      src.onended = () => {
-        if (mySeq !== this._seqId) return;
-        this.activeSource = null;
-        this.playingKey = null;
-        if (this.onStateChange) this.onStateChange({ playing: false, key: null });
-        if (onEnded) onEnded();
-      };
-      src.start(0);
-      return true;
-    } catch {
-      this.stop();
-      return false;
-    }
+    return this._playWithHtmlAudio(url, playTag, mySeq, onEnded);
   }
 }

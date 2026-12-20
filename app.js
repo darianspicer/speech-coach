@@ -14,7 +14,7 @@ import {
   COUNTDOWN_BEAT_MS,
   COUNTDOWN_SPEAK_MS,
   segmentPassageToPhrases
-} from "./drills.js";
+} from "./drills.js?v=4.1.1";
 import {
   analyzeAudio,
   analyzeTranscriptText,
@@ -22,8 +22,8 @@ import {
   AutoStopDetector,
   extractNormalizedContour,
   selectPhraseFix
-} from "./dsp.js";
-import { SpeechRecorder, encodeWavBlob, encodePcm16kWav, ClipPlayer, isSpeechRecognitionSupported } from "./recorder.js";
+} from "./dsp.js?v=4.1.1";
+import { SpeechRecorder, encodeWavBlob, encodePcm16kWav, ClipPlayer, isSpeechRecognitionSupported } from "./recorder.js?v=4.1.1";
 import {
   DEFAULT_PACK_ID,
   INTERVIEW_TRACKS,
@@ -33,8 +33,8 @@ import {
   loadManifest,
   loadPackById,
   buildPillLabel
-} from "./packs.js";
-import { store, loadPrefs, savePrefs, loadLastShownPassage, saveLastShownPassage, DEFAULT_PACER_WPM, PACER_WPM_OPTIONS } from "./storage.js";
+} from "./packs.js?v=4.1.1";
+import { store, loadPrefs, savePrefs, loadLastShownPassage, saveLastShownPassage, DEFAULT_PACER_WPM, PACER_WPM_OPTIONS } from "./storage.js?v=4.1.1";
 
 const $ = (id) => document.getElementById(id);
 const todayKey = () => new Date().toISOString().slice(0, 10);
@@ -2670,18 +2670,28 @@ function initEchoForCurrentPassage() {
   preloadFlagshipDurations(state.echo.phrases);
 }
 
+const ECHO_SEEN_KEY = "sc_echo_seen_v1";
+const FLAGSHIP_MODEL_DURATIONS = {
+  "./audio/phrases/wp-01-p0.m4a": 8,
+  "./audio/phrases/wp-01-p1.m4a": 8,
+  "./audio/phrases/wp-01-p2.m4a": 6,
+  "./audio/phrases/wp-01-p3.m4a": 6,
+  "./audio/phrases/wp-01-p4.m4a": 5
+};
+
+function markEchoSeen() {
+  try { localStorage.setItem(ECHO_SEEN_KEY, "1"); } catch {}
+}
+
 function preloadFlagshipDurations(phrases) {
   for (const ph of phrases) {
-    if (!ph.modelAudioUrl || state.echo.modelDurations[ph.modelAudioUrl]) continue;
+    if (!ph.modelAudioUrl) continue;
+    if (!state.echo.modelDurations[ph.modelAudioUrl] && FLAGSHIP_MODEL_DURATIONS[ph.modelAudioUrl]) {
+      state.echo.modelDurations[ph.modelAudioUrl] = FLAGSHIP_MODEL_DURATIONS[ph.modelAudioUrl];
+    }
     const key = "echo-model-" + (state.currentPassage ? state.currentPassage.id : "wp") + "-" + ph.index;
-    clipPlayer.preloadUrl(key, ph.modelAudioUrl).then((buf) => {
-      if (buf && Number.isFinite(buf.duration)) {
-        state.echo.modelDurations[ph.modelAudioUrl] = Math.round(buf.duration);
-        if (state.warmupMode === "echo" && state.echo.view === "ready") {
-          updateEchoPlaybackButtons();
-        }
-      }
-    }).catch(() => {});
+    // Pure network prefetch: zero AudioContexts created on page load (iOS Safari hardware limit safe)
+    clipPlayer.prefetchUrl(key, ph.modelAudioUrl).catch(() => {});
   }
 }
 
@@ -2716,6 +2726,10 @@ function stopEchoSweep() {
 
 function stopEchoPlayback() {
   stopEchoSweep();
+  if (state.echo.speechWatchdog) {
+    clearTimeout(state.echo.speechWatchdog);
+    state.echo.speechWatchdog = null;
+  }
   if (state.echo.speechUtterance && isSpeechSynthAvailable()) {
     try { window.speechSynthesis.cancel(); } catch {}
     state.echo.speechUtterance = null;
@@ -2822,32 +2836,37 @@ async function playEchoModel(role) {
   // Prefer bundled offline mono .m4a clip
   if (phrase.modelAudioUrl && !state.echo.modelFailed[phrase.modelAudioUrl]) {
     const key = "echo-model-" + (state.currentPassage ? state.currentPassage.id : "wp") + "-" + phrase.index;
-    const buf = await clipPlayer.preloadUrl(key, phrase.modelAudioUrl);
-    if (buf) {
-      state.echo.modelDurations[phrase.modelAudioUrl] = Math.round(buf.duration);
-      state.echo.playingRole = role;
-      updateEchoPlaybackButtons();
-      if (role === "ready-model") startEchoSweep(buf.duration * 1000);
-      const ok = await clipPlayer.playUrl(key, phrase.modelAudioUrl, {
-        playTag: role,
-        onEnded: () => {
-          if (state.echo.playingRole === role) {
-            state.echo.playingRole = null;
-            stopEchoSweep();
-            updateEchoPlaybackButtons();
-          }
+    const estSec = state.echo.modelDurations[phrase.modelAudioUrl] || FLAGSHIP_MODEL_DURATIONS[phrase.modelAudioUrl] || 6;
+    state.echo.playingRole = role;
+    updateEchoPlaybackButtons();
+    if (role === "ready-model") startEchoSweep(estSec * 1000);
+    const ok = await clipPlayer.playUrl(key, phrase.modelAudioUrl, {
+      playTag: role,
+      onEnded: () => {
+        if (state.echo.playingRole === role) {
+          state.echo.playingRole = null;
+          stopEchoSweep();
+          updateEchoPlaybackButtons();
         }
-      });
-      if (ok) return true;
-    } else {
-      state.echo.modelFailed[phrase.modelAudioUrl] = true;
+      }
+    });
+    if (ok) {
+      const cached = clipPlayer.cueBufferCache.get(key);
+      if (cached && Number.isFinite(cached.duration)) {
+        state.echo.modelDurations[phrase.modelAudioUrl] = Math.round(cached.duration);
+      }
+      return true;
     }
+    state.echo.playingRole = null;
+    stopEchoSweep();
+    state.echo.modelFailed[phrase.modelAudioUrl] = true;
   }
 
   // Graceful fallback to local browser speechSynthesis for non-flagship passages
   if (isSpeechSynthAvailable()) {
     try {
-      window.speechSynthesis.cancel();
+      const needCancel = window.speechSynthesis.speaking || window.speechSynthesis.pending;
+      if (needCancel) window.speechSynthesis.cancel();
       const utt = new SpeechSynthesisUtterance(phrase.text);
       utt.lang = "en-US";
       utt.rate = 0.95;
@@ -2856,23 +2875,34 @@ async function playEchoModel(role) {
       updateEchoPlaybackButtons();
       const estMs = Math.max(2000, (countWords(phrase.text) / 135) * 60000);
       if (role === "ready-model") startEchoSweep(estMs);
-      utt.onend = () => {
+      const cleanup = (failed = false) => {
+        if (state.echo.speechWatchdog) {
+          clearTimeout(state.echo.speechWatchdog);
+          state.echo.speechWatchdog = null;
+        }
         if (state.echo.playingRole === role) {
           state.echo.playingRole = null;
           state.echo.speechUtterance = null;
           stopEchoSweep();
           updateEchoPlaybackButtons();
+          if (failed && role === "ready-model") {
+            const helper = $("echo-ready-helper");
+            if (helper) helper.textContent = "Model audio is bundled on Portfolio Cut — read this line in your own voice.";
+          }
         }
       };
-      utt.onerror = () => {
-        if (state.echo.playingRole === role) {
-          state.echo.playingRole = null;
-          state.echo.speechUtterance = null;
-          stopEchoSweep();
-          updateEchoPlaybackButtons();
-        }
-      };
-      window.speechSynthesis.speak(utt);
+      utt.onend = () => cleanup(false);
+      utt.onerror = () => cleanup(true);
+      state.echo.speechWatchdog = setTimeout(() => cleanup(false), estMs + 3000);
+      if (needCancel) {
+        setTimeout(() => {
+          if (state.echo.speechUtterance === utt) {
+            try { window.speechSynthesis.speak(utt); } catch { cleanup(true); }
+          }
+        }, 60);
+      } else {
+        window.speechSynthesis.speak(utt);
+      }
       return true;
     } catch {
       stopEchoPlayback();
@@ -3134,6 +3164,8 @@ function renderEchoView() {
         return '<span class="echo-line">' + wordsHtml + "</span>";
       })
       .join("");
+    const helperEl = $("echo-ready-helper");
+    if (helperEl) helperEl.textContent = "Listen once, then echo in your own voice.";
     statusEl.textContent = "Line " + (idx + 1) + " of " + total + " · Ready";
     timerEl.textContent = "0:00";
     priBtn.textContent = "Record Line";
@@ -3191,6 +3223,7 @@ function renderEchoView() {
     const avgDur = takes.length
       ? takes.reduce((a, t) => a + (t.durationSec || 0), 0) / takes.length
       : 0;
+    markEchoSeen();
     $("echo-complete-title").textContent = "All " + total + " lines echoed";
     $("echo-complete-summary").textContent = landedCount + " of " + total + " landed low · Avg " + avgDur.toFixed(1) + "s per line";
 
@@ -3267,7 +3300,7 @@ function bindEvents() {
   // v4.1 Phrase Echo Mode Toggle & Controls
   $("btn-warmup-mode-echo").addEventListener("click", () => setWarmupMode("echo"));
   $("btn-warmup-mode-full").addEventListener("click", () => setWarmupMode("full"));
-  $("btn-echo-new").addEventListener("click", () => shufflePassage());
+  $("btn-echo-new").addEventListener("click", () => { markEchoSeen(); shufflePassage(); });
   $("btn-echo-autostop").addEventListener("click", () => {
     state.autoStop = !state.autoStop;
     savePrefs({ autoStop: state.autoStop });
@@ -3793,7 +3826,10 @@ async function init() {
   state.benchmarkMode = false;
   const lastShown = loadLastShownPassage();
   state.lastShownPassageId = lastShown;
-  if (state.warmupMode === "echo" && !lastShown && state.passageHistory.length === 0) {
+  const echoSeen = (() => {
+    try { return localStorage.getItem(ECHO_SEEN_KEY) === "1"; } catch { return false; }
+  })();
+  if (state.warmupMode === "echo" && (!echoSeen || (!lastShown && state.passageHistory.length === 0))) {
     state.currentPassage = WARMUP_PASSAGES[0];
   } else {
     state.currentPassage = selectNextPassage(state.passageHistory, Date.now(), lastShown ? [lastShown] : []);
