@@ -39,9 +39,18 @@
 
     <!-- MODE 1: WARM-UP (3-zone 100dvh teleprompter -> in-place Verdict) -->
     <section id="panel-warmup" class="stage-panel" role="tabpanel" aria-labelledby="tab-warmup">
-      <!-- v3.1: cue key + passage bar are NON-scrolling flex siblings ABOVE the scrollable stage (line 1 never clipped) -->
+      <!-- v4.1: Mode Toggle + ? Cues live in #warmup-chrome; cue-key & passage-bar appear in Full Script mode only -->
       <div id="warmup-chrome" class="warmup-chrome">
-        <div id="cue-key" class="cue-key">
+        <div id="echo-mode-bar" class="echo-mode-bar">
+          <div class="echo-mode-toggle" role="group" aria-label="Warm-Up mode">
+            <button id="btn-warmup-mode-echo" class="echo-mode-btn" type="button" data-warmup-mode="echo" aria-pressed="true">Phrase Echo</button>
+            <button id="btn-warmup-mode-full" class="echo-mode-btn" type="button" data-warmup-mode="full" aria-pressed="false">Full Script</button>
+          </div>
+          <button id="btn-warmup-cues-help" class="btn-cues-help" type="button" aria-haspopup="dialog" aria-label="Hear the difference: 20-second cue examples">
+            <span class="cues-help-pill">? Cues<span class="cues-unseen-dot" aria-hidden="true"></span></span>
+          </button>
+        </div>
+        <div id="cue-key" class="cue-key hidden">
           <div class="cue-key-items" aria-label="Cue key: bold means stress, double dot means brief breath, down arrow means land low">
             <span class="cue-key-item"><strong class="key-stress">Bold</strong> = stress</span>
             <span class="cue-key-sep" aria-hidden="true">·</span>
@@ -50,12 +59,9 @@
             <span class="cue-key-item"><span class="cue-drop-sample" aria-hidden="true">↓</span> = land low</span>
           </div>
         </div>
-        <div id="passage-bar" class="passage-bar">
+        <div id="passage-bar" class="passage-bar hidden">
           <span id="passage-pill" class="passage-pill" aria-live="polite">Random · #1/20</span>
           <div class="passage-bar-actions">
-            <button id="btn-warmup-cues-help" class="btn-cues-help" type="button" aria-haspopup="dialog" aria-label="Hear the difference: 20-second cue examples">
-              <span class="cues-help-pill">? Cues<span class="cues-unseen-dot" aria-hidden="true"></span></span>
-            </button>
             <button id="btn-shuffle" class="btn-shuffle" type="button" aria-label="Shuffle: show a new random warm-up passage">Shuffle</button>
           </div>
         </div>
@@ -68,7 +74,77 @@
       <div class="stage-frame">
       <div id="warmup-stage" class="teleprompter-stage">
         <div class="teleprompter-inner">
-          <div id="warmup-reading-wrap">
+          <!-- v4.1: PHRASE ECHO + LOOKAHEAD (4 States) -->
+          <div id="warmup-echo-wrap" class="echo-wrap">
+            <!-- State 1: Before (Ready / Hear Line) -->
+            <div id="echo-state-ready" class="echo-state">
+              <div class="echo-meta-row">
+                <span id="echo-step-pill" class="echo-step-pill">Line 1 of 5 · Portfolio Cut</span>
+                <button id="btn-echo-new" class="echo-new-btn" type="button" aria-label="Load a new warm-up passage">New</button>
+              </div>
+              <div id="echo-phrase-card" class="echo-phrase-card">
+                <div id="echo-phrase-lines" class="echo-phrase-lines" aria-label="Active phrase"></div>
+                <div class="echo-sweep-track" aria-hidden="true">
+                  <div id="echo-sweep-fill" class="echo-sweep-fill"></div>
+                </div>
+              </div>
+              <p id="echo-ready-helper" class="echo-helper">Listen once, then echo in your own voice.</p>
+            </div>
+
+            <!-- State 2: During (Recording Active Phrase + Dimmed Lookahead) -->
+            <div id="echo-state-recording" class="echo-state hidden">
+              <div class="echo-listen-pill" role="status">
+                <span id="echo-voice-dot" class="echo-voice-dot" aria-hidden="true"></span>
+                <span id="echo-listen-label">Listening · Line 1 of 5</span>
+              </div>
+              <div id="echo-rec-phrase" class="echo-rec-phrase" aria-label="Active phrase to read aloud"></div>
+              <div class="echo-lookahead-divider" aria-hidden="true"></div>
+              <div class="echo-lookahead-block">
+                <span id="echo-lookahead-kicker" class="echo-lookahead-kicker">UP NEXT</span>
+                <p id="echo-lookahead-text" class="echo-lookahead-text"></p>
+              </div>
+            </div>
+
+            <!-- State 3: After (Post-Phrase Micro-Verdict: Target vs. User Contour) -->
+            <div id="echo-state-verdict" class="echo-state hidden">
+              <div class="echo-verdict-card">
+                <div class="echo-verdict-head">
+                  <span id="echo-verdict-title" class="echo-verdict-title">Line 1 of 5 · Verdict</span>
+                  <span id="echo-verdict-badge" class="echo-verdict-badge">1 tweak</span>
+                </div>
+                <div class="echo-contour-box">
+                  <canvas id="echo-contour-canvas" class="echo-contour-canvas" height="108" role="img" aria-label="Pitch contour comparison"></canvas>
+                  <div id="echo-contour-unmeasurable" class="echo-contour-unmeasurable hidden" aria-hidden="true">
+                    <span class="echo-unmeas-dash">—</span>
+                    <span class="echo-unmeas-label">Not enough clean voice</span>
+                  </div>
+                </div>
+                <div class="echo-contour-legend" aria-hidden="true">
+                  <span class="echo-legend-item"><span class="echo-legend-swatch echo-swatch-target"></span>Target contour</span>
+                  <span class="echo-legend-item"><span class="echo-legend-swatch echo-swatch-user"></span>Your voice</span>
+                </div>
+                <div id="echo-fix-box" class="echo-fix-box" role="status"></div>
+                <div id="echo-compare-row" class="echo-compare-row">
+                  <button id="btn-echo-hear-model" class="btn-secondary echo-play-btn" type="button">▶ Hear Model</button>
+                  <button id="btn-echo-hear-mine" class="btn-secondary echo-play-btn" type="button">▶ Hear Mine</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- State 4: Set Complete / Bridge to Full Script -->
+            <div id="echo-state-complete" class="echo-state hidden">
+              <div class="echo-complete-card">
+                <span class="echo-complete-kicker">PHRASE ECHO COMPLETE</span>
+                <h2 id="echo-complete-title" class="echo-complete-title">All 5 lines echoed</h2>
+                <p id="echo-complete-summary" class="echo-complete-summary"></p>
+                <ul id="echo-complete-rows" class="echo-complete-rows" aria-label="Phrase recap"></ul>
+                <p class="echo-complete-bridge">Run Full Script switches to the unsegmented passage so your cadence carries straight over.</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Classic v4.0 Full Script Warm-Up (untouched) -->
+          <div id="warmup-reading-wrap" class="hidden">
             <p id="warmup-paragraph" class="reading-text" aria-label="Warm-up passage"></p>
           </div>
 
@@ -90,37 +166,56 @@
           <div id="warmup-level-fill" class="dock-level-fill"></div>
         </div>
         <div class="dock-inner">
-          <!-- Ready Controls -->
-          <div id="warmup-controls-ready" class="dock-controls">
-            <div class="pace-pills" role="group" aria-label="Pace WPM">
-              <button class="pace-btn" type="button" data-wpm="130" aria-pressed="true">130</button>
-              <button class="pace-btn" type="button" data-wpm="140" aria-pressed="false">140</button>
-              <button class="pace-btn" type="button" data-wpm="155" aria-pressed="false">155</button>
+          <!-- v4.1 Phrase Echo Dock Controls -->
+          <div id="warmup-echo-dock" class="echo-dock">
+            <div id="echo-dock-status-row" class="dock-controls echo-dock-status-row">
+              <span id="echo-dock-status" class="dock-status">Line 1 of 5 · Ready</span>
+              <button id="btn-echo-autostop" class="cue-toggle hidden" type="button" aria-pressed="true">Auto-stop</button>
+              <span id="echo-dock-timer" class="dock-timer">0:00</span>
             </div>
-            <button id="btn-cues" class="cue-toggle" type="button" aria-pressed="true">Cues</button>
-            <span id="warmup-timer" class="dock-timer">2:00</span>
+            <div id="echo-cta-pair" class="cta-pair">
+              <button id="btn-echo-secondary" class="btn-cta-secondary" type="button">▶ Hear Line</button>
+              <button id="btn-echo-primary" class="btn-cta" type="button">Record Line</button>
+            </div>
+            <div id="echo-cta-stop" class="hidden">
+              <button id="btn-echo-stop" class="btn-cta btn-cta-stop" type="button">■ Stop</button>
+            </div>
           </div>
 
-          <!-- Recording / Finishing Controls -->
-          <div id="warmup-controls-rec" class="dock-controls hidden">
-            <span id="warmup-rec-status" class="dock-status">Recording · auto-stop 1.8s</span>
-            <button id="btn-warmup-autostop" class="cue-toggle" type="button" aria-pressed="true">Auto-stop</button>
-            <span id="warmup-rec-timer" class="dock-timer">0:00</span>
-          </div>
+          <!-- Classic v4.0 Full Script Dock Controls (untouched) -->
+          <div id="warmup-full-dock" class="hidden">
+            <!-- Ready Controls -->
+            <div id="warmup-controls-ready" class="dock-controls">
+              <div class="pace-pills" role="group" aria-label="Pace WPM">
+                <button class="pace-btn" type="button" data-wpm="130" aria-pressed="true">130</button>
+                <button class="pace-btn" type="button" data-wpm="140" aria-pressed="false">140</button>
+                <button class="pace-btn" type="button" data-wpm="155" aria-pressed="false">155</button>
+              </div>
+              <button id="btn-cues" class="cue-toggle" type="button" aria-pressed="true">Cues</button>
+              <span id="warmup-timer" class="dock-timer">2:00</span>
+            </div>
 
-          <!-- Verdict Controls -->
-          <div id="warmup-controls-verdict" class="dock-controls hidden">
-            <span id="warmup-verdict-meta" class="dock-status">Warm-Up · take 1 today</span>
-            <span id="warmup-verdict-dur" class="dock-timer">0:00</span>
-          </div>
+            <!-- Recording / Finishing Controls -->
+            <div id="warmup-controls-rec" class="dock-controls hidden">
+              <span id="warmup-rec-status" class="dock-status">Recording · auto-stop 1.8s</span>
+              <button id="btn-warmup-autostop" class="cue-toggle" type="button" aria-pressed="true">Auto-stop</button>
+              <span id="warmup-rec-timer" class="dock-timer">0:00</span>
+            </div>
 
-          <!-- CTA Area: single full-width button or side-by-side Verdict pair -->
-          <div id="warmup-cta-single">
-            <button id="btn-warmup-cta" class="btn-cta" type="button">Start Warm-Up</button>
-          </div>
-          <div id="warmup-cta-pair" class="cta-pair hidden">
-            <button id="btn-warmup-left" class="btn-cta" type="button">Retake (New Passage)</button>
-            <button id="btn-warmup-right" class="btn-cta-secondary" type="button">Next: 2 Drill</button>
+            <!-- Verdict Controls -->
+            <div id="warmup-controls-verdict" class="dock-controls hidden">
+              <span id="warmup-verdict-meta" class="dock-status">Warm-Up · take 1 today</span>
+              <span id="warmup-verdict-dur" class="dock-timer">0:00</span>
+            </div>
+
+            <!-- CTA Area: single full-width button or side-by-side Verdict pair -->
+            <div id="warmup-cta-single">
+              <button id="btn-warmup-cta" class="btn-cta" type="button">Start Warm-Up</button>
+            </div>
+            <div id="warmup-cta-pair" class="cta-pair hidden">
+              <button id="btn-warmup-left" class="btn-cta" type="button">Retake (New Passage)</button>
+              <button id="btn-warmup-right" class="btn-cta-secondary" type="button">Next: 2 Drill</button>
+            </div>
           </div>
         </div>
       </div>
