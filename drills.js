@@ -404,3 +404,154 @@ export function passagePillLabel(passage, benchmarkMode) {
   const topic = passage && passage.topic ? " · " + passage.topic : "";
   return "Random · #" + n + "/" + WARMUP_PASSAGES.length + topic;
 }
+
+// ==========================================================================
+// Speech Coach v4.1 — Phrase Echo + Lookahead Segmentation
+// ==========================================================================
+
+export const FLAGSHIP_PHRASE_CLIPS = {
+  "wp-01": 5
+};
+
+/**
+ * Natural 24-point declarative executive target contour in [-4, +4] semitones:
+ * gentle rise on mid-phrase stress -> steady carry -> -2.5st downward close on final 20%.
+ */
+export function buildTargetContour(numPoints = 24) {
+  const out = [];
+  for (let i = 0; i < numPoints; i++) {
+    const u = numPoints > 1 ? i / (numPoints - 1) : 0;
+    let st;
+    if (u < 0.22) {
+      // Opening carry rising slightly toward stress
+      st = 0.2 + (u / 0.22) * 0.9;
+    } else if (u < 0.44) {
+      // Gentle mid-phrase stress peak (~+1.6st)
+      const p = (u - 0.22) / 0.22;
+      st = 1.1 + Math.sin(p * Math.PI) * 0.65;
+    } else if (u < 0.78) {
+      // Steady executive carry gently tapering
+      const p = (u - 0.44) / 0.34;
+      st = 1.0 - p * 1.1;
+    } else {
+      // Clear downward close over final ~22% down to -2.5st
+      const p = (u - 0.78) / 0.22;
+      st = -0.1 - p * 2.4;
+    }
+    out.push(Number(Math.max(-4, Math.min(4, st)).toFixed(2)));
+  }
+  return out;
+}
+
+/**
+ * Extracts the final two words of a phrase without trailing punctuation.
+ */
+export function extractLastTwoWords(sentence) {
+  const clean = String(sentence || "")
+    .replace(/[|┃↓•]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return "";
+  const words = clean
+    .split(" ")
+    .map((w) => w.replace(/^[^A-Za-z0-9'-]+|[^A-Za-z0-9'-]+$/g, ""))
+    .filter(Boolean);
+  if (words.length <= 2) return words.join(" ");
+  return words.slice(-2).join(" ");
+}
+
+const CLAUSE_JOINERS = new Set([
+  "and", "or", "but", "yet", "so", "because", "before", "while",
+  "then", "that", "which", "when", "without", "directly", "within", "across"
+]);
+
+/**
+ * Breaks a single plain-text sentence into 2-4 natural breath lines
+ * at commas, semicolons, or clause joins, targeting <= 34 chars/line.
+ */
+export function breakPhraseIntoLines(sentence, maxChars = 34) {
+  const clean = String(sentence || "")
+    .replace(/[|┃↓•]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return [];
+  if (clean.length <= maxChars) return [clean];
+
+  // First split at strong punctuation (commas, semicolons, em-dashes) keeping punctuation attached
+  const rawClauses = clean.split(/(?<=[,;—])\s+/).filter(Boolean);
+  const lines = [];
+
+  for (const clause of rawClauses) {
+    if (clause.length <= maxChars) {
+      lines.push(clause);
+      continue;
+    }
+    const words = clause.split(" ");
+    let cur = "";
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      const candidate = cur ? cur + " " + w : w;
+      const isJoiner = cur.length >= 16 && CLAUSE_JOINERS.has(w.toLowerCase()) && (words.length - i) >= 2;
+      if (cur && (candidate.length > maxChars || isJoiner)) {
+        lines.push(cur);
+        cur = w;
+      } else {
+        cur = candidate;
+      }
+    }
+    if (cur) lines.push(cur);
+  }
+
+  // Merge tiny trailing 1-word orphan if merged line stays <= maxChars + 6
+  if (lines.length >= 2) {
+    const last = lines[lines.length - 1];
+    const prev = lines[lines.length - 2];
+    if (last.split(" ").length === 1 && (prev.length + 1 + last.length) <= maxChars + 6) {
+      lines[lines.length - 2] = prev + " " + last;
+      lines.pop();
+    }
+  }
+
+  // Cap to at most 4 lines so 23px card always fits 390x600+34px with spare buffer
+  while (lines.length > 4) {
+    let bestIdx = 0;
+    let bestLen = Infinity;
+    for (let i = 0; i < lines.length - 1; i++) {
+      const combined = lines[i].length + 1 + lines[i + 1].length;
+      if (combined < bestLen) {
+        bestLen = combined;
+        bestIdx = i;
+      }
+    }
+    lines.splice(bestIdx, 2, lines[bestIdx] + " " + lines[bestIdx + 1]);
+  }
+
+  return lines;
+}
+
+/**
+ * Segments any WARMUP_PASSAGES entry into plain-text Phrase Echo cards (4-5 per passage).
+ * Zero inline | / ↓ / • • symbols. Attaches pre-rendered .m4a URL for flagship passages.
+ */
+export function segmentPassageToPhrases(passage) {
+  if (!passage || !passage.paragraph) return [];
+  const raw = String(passage.paragraph)
+    .replace(/[|┃↓•]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const sentences = raw.match(/[^.!?]+[.!?]+(?:["')\]]+)?|[^.!?]+$/g) || [raw];
+  const flagshipCount = FLAGSHIP_PHRASE_CLIPS[passage.id] || 0;
+  const targetContour = buildTargetContour(24);
+
+  return sentences
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((text, index) => ({
+      index,
+      text,
+      lines: breakPhraseIntoLines(text, 34),
+      lastTwoWords: extractLastTwoWords(text),
+      modelAudioUrl: index < flagshipCount ? `./audio/phrases/${passage.id}-p${index}.m4a` : null,
+      targetContour: [...targetContour]
+    }));
+}

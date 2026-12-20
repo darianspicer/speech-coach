@@ -12,9 +12,17 @@ import {
   buildPassageHtml,
   passagePillLabel,
   COUNTDOWN_BEAT_MS,
-  COUNTDOWN_SPEAK_MS
+  COUNTDOWN_SPEAK_MS,
+  segmentPassageToPhrases
 } from "./drills.js";
-import { analyzeAudio, analyzeTranscriptText, computeReadinessScore, AutoStopDetector } from "./dsp.js";
+import {
+  analyzeAudio,
+  analyzeTranscriptText,
+  computeReadinessScore,
+  AutoStopDetector,
+  extractNormalizedContour,
+  selectPhraseFix
+} from "./dsp.js";
 import { SpeechRecorder, encodeWavBlob, encodePcm16kWav, ClipPlayer, isSpeechRecognitionSupported } from "./recorder.js";
 import {
   DEFAULT_PACK_ID,
@@ -74,6 +82,22 @@ const state = {
   autoStopDetector: null,
   autoStopTriggered: false,
   finishingAnnounced: false,
+
+  // v4.1 Phrase Echo + Lookahead state (strictly inside #panel-warmup)
+  warmupMode: "echo", // "echo" (default) | "full"
+  echo: {
+    phrases: [],
+    index: 0,
+    view: "ready", // "ready" | "recording" | "verdict" | "complete"
+    takes: [],
+    playingRole: null, // null | "ready-model" | "verdict-model" | "verdict-mine"
+    sweepRafId: null,
+    sweepStartMs: 0,
+    sweepDurMs: 5000,
+    speechUtterance: null,
+    modelDurations: {},
+    modelFailed: {}
+  },
 
   // Verdict view flags (State D)
   warmupInVerdict: false,
@@ -188,6 +212,7 @@ const clipPlayer = new ClipPlayer({
 });
 
 function stopActiveAudio() {
+  stopEchoPlayback();
   clipPlayer.stop();
   stopActiveNativeAudio();
 }
@@ -421,8 +446,10 @@ function applyCuesClass() {
 function applyAutoStopButtons() {
   const b1 = $("btn-warmup-autostop");
   const b2 = $("btn-drill-autostop");
+  const b3 = $("btn-echo-autostop");
   if (b1) b1.setAttribute("aria-pressed", state.autoStop ? "true" : "false");
   if (b2) b2.setAttribute("aria-pressed", state.autoStop ? "true" : "false");
+  if (b3) b3.setAttribute("aria-pressed", state.autoStop ? "true" : "false");
 }
 
 function renderWarmupPassage() {
@@ -465,10 +492,12 @@ function pickFreshPassage(extraExclude = []) {
 
 function shufflePassage() {
   if (state.recording || state.countdownActive) return;
+  stopEchoPlayback();
   state.benchmarkMode = false;
   state.currentPassage = pickFreshPassage();
   renderWarmupPassage();
-  if (state.warmupInVerdict) setWarmupView("ready");
+  initEchoForCurrentPassage();
+  if (state.warmupMode === "echo" || state.warmupInVerdict) setWarmupView("ready");
   announce("New random passage: " + passagePillLabel(state.currentPassage, false));
 }
 
@@ -652,9 +681,17 @@ function updateCountdownTrack(id, progress) {
 
 function handleLiveFrame({ db, elapsedSec }) {
   if (!state.recording) return;
-  const isWarmup = state.activeSlot === "warmup";
+  const isEcho = state.activeSlot === "echo";
+  const isWarmup = state.activeSlot === "warmup" || isEcho;
   const fillId = isWarmup ? "warmup-level-fill" : "drill-level-fill";
-  const statusEl = isWarmup ? $("warmup-rec-status") : $("drill-status");
+  const statusEl = isEcho ? $("echo-dock-status") : isWarmup ? $("warmup-rec-status") : $("drill-status");
+
+  if (isEcho) {
+    updateEchoVoiceDot(db);
+    if (elapsedSec >= 18 && statusEl && !state.finishingAnnounced) {
+      statusEl.textContent = "Long take · tap Stop when done";
+    }
+  }
 
   if (state.autoStop && state.autoStopDetector && !state.autoStopTriggered) {
     const res = state.autoStopDetector.update({ db, nowSec: elapsedSec });
@@ -679,9 +716,11 @@ function handleLiveFrame({ db, elapsedSec }) {
     if (res.cancelled) {
       state.finishingAnnounced = false;
       if (statusEl) {
-        statusEl.textContent = isWarmup
-          ? "Recording · auto-stop 1.8s"
-          : (state.activeSlot === "take2" ? "Take 2" : "Take 1") + " · auto-stop 2.5s";
+        statusEl.textContent = isEcho
+          ? (state.autoStop ? "Auto-stop 1.8s" : "Tap Stop when done")
+          : isWarmup
+            ? "Recording · auto-stop 1.8s"
+            : (state.activeSlot === "take2" ? "Take 2" : "Take 1") + " · auto-stop 2.5s";
       }
     }
   }
@@ -696,8 +735,9 @@ async function handleRecordingInterrupted() {
 
 function handleLiveDead() {
   if (!state.recording) return;
+  const isEcho = state.activeSlot === "echo";
   const isWarmup = state.activeSlot === "warmup";
-  const statusEl = isWarmup ? $("warmup-rec-status") : $("drill-status");
+  const statusEl = isEcho ? $("echo-dock-status") : isWarmup ? $("warmup-rec-status") : $("drill-status");
   if (statusEl) {
     statusEl.textContent = "Recording · Tap Stop when done";
   }
@@ -708,7 +748,34 @@ function handleLiveDead() {
 // Dock & Stage State Views (A Ready / B Recording / C Analyzing / D Verdict)
 // ==========================================================================
 function setWarmupView(view) {
+  const panel = $("panel-warmup");
   const stage = $("warmup-stage");
+  const isEchoMode = state.warmupMode === "echo";
+
+  if (panel) panel.classList.toggle("is-echo-mode", isEchoMode);
+
+  if (isEchoMode) {
+    state.warmupInVerdict = false;
+    $("warmup-chrome").classList.remove("hidden");
+    $("cue-key").classList.add("hidden");
+    $("passage-bar").classList.add("hidden");
+    $("benchmark-banner").classList.add("hidden");
+    $("warmup-reading-wrap").classList.add("hidden");
+    $("warmup-verdict").classList.add("hidden");
+    $("warmup-full-dock").classList.add("hidden");
+    $("warmup-echo-wrap").classList.remove("hidden");
+    $("warmup-echo-dock").classList.remove("hidden");
+    const wCuesBtn = $("btn-warmup-cues-help");
+    if (wCuesBtn) wCuesBtn.classList.remove("hidden");
+    renderEchoView();
+    return;
+  }
+
+  // Full Script mode (exact v4.0 Warm-Up)
+  $("warmup-echo-wrap").classList.add("hidden");
+  $("warmup-echo-dock").classList.add("hidden");
+  $("warmup-full-dock").classList.remove("hidden");
+
   const isVerdict = view === "verdict";
   const isRec = view === "recording" || view === "analyzing";
   const isReady = !isVerdict && !isRec;
@@ -720,6 +787,9 @@ function setWarmupView(view) {
   }
 
   $("warmup-chrome").classList.toggle("hidden", isVerdict);
+  $("cue-key").classList.toggle("hidden", isVerdict);
+  $("passage-bar").classList.toggle("hidden", isVerdict);
+  $("benchmark-banner").classList.toggle("hidden", isVerdict || !state.benchmarkMode);
   $("warmup-reading-wrap").classList.toggle("hidden", isVerdict);
   $("warmup-verdict").classList.toggle("hidden", !isVerdict);
 
@@ -772,10 +842,15 @@ function setDrillView(view) {
 
 function startTimerLoop(slot) {
   if (state.timerInterval) clearInterval(state.timerInterval);
-  const maxSec = slot === "warmup" ? 120 : slot === "closeRedo" ? 15 : 180;
+  const maxSec = slot === "echo" ? 25 : slot === "warmup" ? 120 : slot === "closeRedo" ? 15 : 180;
   state.timerInterval = setInterval(() => {
     const elapsed = (performance.now() - state.recStartMs) / 1000;
-    if (slot === "warmup") {
+    if (slot === "echo") {
+      $("echo-dock-timer").textContent = formatTime(elapsed);
+      if (elapsed >= 18) {
+        $("echo-dock-status").textContent = "Long take · tap Stop when done";
+      }
+    } else if (slot === "warmup") {
       $("warmup-rec-timer").textContent = formatTime(elapsed);
       $("warmup-timer").textContent = formatTime(Math.max(0, maxSec - elapsed));
     } else if (slot === "closeRedo") {
@@ -901,7 +976,20 @@ function markRecordingStarted(slot) {
   state.autoStopTriggered = false;
   state.finishingAnnounced = false;
 
-  if (slot === "warmup") {
+  if (slot === "echo") {
+    state.autoStopDetector = new AutoStopDetector({
+      mode: "warmup",
+      expectedReadSec: 4.0,
+      silenceTriggerSec: 1.8,
+      hardCapSec: 25
+    });
+    state.echo.view = "recording";
+    setWarmupModeToggleDisabled(true);
+    renderEchoView();
+    $("echo-dock-status").textContent = state.autoStop ? "Auto-stop 1.8s" : "Tap Stop when done";
+    $("echo-dock-timer").textContent = "0:00";
+    announce("Recording line " + (state.echo.index + 1));
+  } else if (slot === "warmup") {
     const timeline = getPacerTimeline();
     const expectedReadSec = timeline.totalMs / 1000;
     state.autoStopDetector = new AutoStopDetector({ mode: "warmup", expectedReadSec });
@@ -1004,11 +1092,17 @@ async function finishRecording({ interruptedNotice = false, autoStopped = false 
   setPacerWord(-1);
   updateLevelMeter("warmup-level-fill", -96);
   updateLevelMeter("drill-level-fill", -96);
+  updateEchoVoiceDot(-96);
+  setWarmupModeToggleDisabled(false);
 
   if (state.timerOnlyMode) {
     const dur = Number(((performance.now() - state.recStartMs) / 1000).toFixed(1));
     updateCtaButtons();
-    if (slot === "warmup") {
+    if (slot === "echo") {
+      state.echo.view = "ready";
+      renderEchoView();
+      showBanner("info", "Timer-only take (" + dur + "s) — no audio to grade.");
+    } else if (slot === "warmup") {
       setWarmupView("ready");
       showBanner("info", "Timer-only take (" + dur + "s) — no audio to grade.", [
         { label: "2 Drill →", primary: true, onClick: () => { clearBanner(); setMode("drill"); } }
@@ -1032,6 +1126,10 @@ async function finishRecording({ interruptedNotice = false, autoStopped = false 
 }
 
 async function processCapturedAudio(slot, capture, { interruptedNotice = false, autoStopped = false } = {}) {
+  if (slot === "echo") {
+    await processEchoCapture(capture, { interruptedNotice, autoStopped });
+    return;
+  }
   const passage = state.currentPassage || WARMUP_PASSAGES[0];
   const isWarmup = slot === "warmup";
   const scriptWords = isWarmup ? countWords(passage.paragraph) : null;
@@ -2512,6 +2610,619 @@ async function triggerExportJson() {
 // ==========================================================================
 // Event Binding
 // ==========================================================================
+
+// ==========================================================================
+// Speech Coach v4.1 — Phrase Echo + Lookahead Engine (Scoped to #panel-warmup)
+// ==========================================================================
+const WARMUP_MODE_KEY = "sc_warmup_mode";
+
+function loadWarmupMode() {
+  try {
+    const v = localStorage.getItem(WARMUP_MODE_KEY);
+    return v === "full" ? "full" : "echo";
+  } catch {
+    return "echo";
+  }
+}
+
+function saveWarmupMode(mode) {
+  try {
+    localStorage.setItem(WARMUP_MODE_KEY, mode === "full" ? "full" : "echo");
+  } catch {}
+}
+
+function setWarmupModeToggleDisabled(disabled) {
+  [$("btn-warmup-mode-echo"), $("btn-warmup-mode-full")].forEach((b) => {
+    if (!b) return;
+    b.disabled = Boolean(disabled);
+    b.setAttribute("aria-disabled", disabled ? "true" : "false");
+  });
+}
+
+function setWarmupMode(mode) {
+  const next = mode === "full" ? "full" : "echo";
+  if (state.recording) return;
+  stopEchoPlayback();
+  stopActiveAudio();
+  state.warmupMode = next;
+  saveWarmupMode(next);
+  const echoBtn = $("btn-warmup-mode-echo");
+  const fullBtn = $("btn-warmup-mode-full");
+  if (echoBtn) echoBtn.setAttribute("aria-pressed", next === "echo" ? "true" : "false");
+  if (fullBtn) fullBtn.setAttribute("aria-pressed", next === "full" ? "true" : "false");
+  if (next === "echo") {
+    if (!state.echo.phrases.length) initEchoForCurrentPassage();
+    setWarmupView("ready");
+  } else {
+    renderWarmupPassage();
+    setWarmupView("ready");
+  }
+}
+
+function initEchoForCurrentPassage() {
+  const passage = state.currentPassage || WARMUP_PASSAGES[0];
+  state.echo.phrases = segmentPassageToPhrases(passage);
+  state.echo.index = 0;
+  state.echo.view = "ready";
+  state.echo.takes = [];
+  state.echo.modelFailed = {};
+  stopEchoPlayback();
+  preloadFlagshipDurations(state.echo.phrases);
+}
+
+function preloadFlagshipDurations(phrases) {
+  for (const ph of phrases) {
+    if (!ph.modelAudioUrl || state.echo.modelDurations[ph.modelAudioUrl]) continue;
+    const key = "echo-model-" + (state.currentPassage ? state.currentPassage.id : "wp") + "-" + ph.index;
+    clipPlayer.preloadUrl(key, ph.modelAudioUrl).then((buf) => {
+      if (buf && Number.isFinite(buf.duration)) {
+        state.echo.modelDurations[ph.modelAudioUrl] = Math.round(buf.duration);
+        if (state.warmupMode === "echo" && state.echo.view === "ready") {
+          updateEchoPlaybackButtons();
+        }
+      }
+    }).catch(() => {});
+  }
+}
+
+function isSpeechSynthAvailable() {
+  return Boolean(
+    typeof window !== "undefined" &&
+    window.speechSynthesis &&
+    typeof window.speechSynthesis.speak === "function" &&
+    typeof SpeechSynthesisUtterance !== "undefined"
+  );
+}
+
+function isEchoModelAvailable(phrase) {
+  if (!phrase) return false;
+  if (phrase.modelAudioUrl && !state.echo.modelFailed[phrase.modelAudioUrl]) return true;
+  return isSpeechSynthAvailable();
+}
+
+function stopEchoSweep() {
+  if (state.echo.sweepRafId) {
+    cancelAnimationFrame(state.echo.sweepRafId);
+    state.echo.sweepRafId = null;
+  }
+  const fill = $("echo-sweep-fill");
+  if (fill) fill.style.width = "0%";
+  const card = $("echo-phrase-card");
+  if (card) card.classList.remove("is-playing-reduced");
+  document.querySelectorAll("#echo-phrase-lines .echo-word.is-swept").forEach((el) => {
+    el.classList.remove("is-swept");
+  });
+}
+
+function stopEchoPlayback() {
+  stopEchoSweep();
+  if (state.echo.speechUtterance && isSpeechSynthAvailable()) {
+    try { window.speechSynthesis.cancel(); } catch {}
+    state.echo.speechUtterance = null;
+  }
+  if (state.echo.playingRole) {
+    state.echo.playingRole = null;
+    updateEchoPlaybackButtons();
+  }
+}
+
+function startEchoSweep(durationMs) {
+  stopEchoSweep();
+  const card = $("echo-phrase-card");
+  if (prefersReducedMotion()) {
+    if (card) card.classList.add("is-playing-reduced");
+    return;
+  }
+  const words = Array.from(document.querySelectorAll("#echo-phrase-lines .echo-word"));
+  const fill = $("echo-sweep-fill");
+  state.echo.sweepStartMs = performance.now();
+  state.echo.sweepDurMs = Math.max(800, Number(durationMs) || 4500);
+
+  const tick = () => {
+    if (state.echo.playingRole !== "ready-model") return;
+    const elapsed = performance.now() - state.echo.sweepStartMs;
+    const progress = Math.max(0, Math.min(1, elapsed / state.echo.sweepDurMs));
+    if (fill) fill.style.width = (progress * 100).toFixed(1) + "%";
+    const activeCount = Math.ceil(progress * words.length);
+    for (let i = 0; i < words.length; i++) {
+      words[i].classList.toggle("is-swept", i < activeCount);
+    }
+    if (progress < 1) {
+      state.echo.sweepRafId = requestAnimationFrame(tick);
+    }
+  };
+  state.echo.sweepRafId = requestAnimationFrame(tick);
+}
+
+function updateEchoVoiceDot(db) {
+  const dot = $("echo-voice-dot");
+  if (!dot) return;
+  if (prefersReducedMotion() || !Number.isFinite(db) || db <= -75) {
+    dot.style.transform = "scale(1)";
+    return;
+  }
+  const norm = Math.max(0, Math.min(1, (db + 55) / 35));
+  const scale = 1 + norm * 0.35;
+  dot.style.transform = "scale(" + scale.toFixed(2) + ")";
+}
+
+function updateEchoPlaybackButtons() {
+  const phrase = state.echo.phrases[state.echo.index];
+  const role = state.echo.playingRole;
+  const modelOk = isEchoModelAvailable(phrase);
+
+  // State 1 dock secondary CTA
+  const secBtn = $("btn-echo-secondary");
+  const pairEl = $("echo-cta-pair");
+  if (state.echo.view === "ready" && secBtn && pairEl) {
+    if (!modelOk) {
+      secBtn.classList.add("hidden");
+      pairEl.classList.add("is-single");
+    } else {
+      secBtn.classList.remove("hidden");
+      pairEl.classList.remove("is-single");
+      const dur = phrase && phrase.modelAudioUrl ? state.echo.modelDurations[phrase.modelAudioUrl] : null;
+      const playing = role === "ready-model";
+      secBtn.textContent = playing ? "■ Stop Model" : (dur ? "▶ Hear Line (" + dur + "s)" : "▶ Hear Line");
+      secBtn.classList.toggle("is-playing", playing);
+    }
+  }
+
+  // State 3 sequential playback pair
+  const modelBtn = $("btn-echo-hear-model");
+  const mineBtn = $("btn-echo-hear-mine");
+  const compareRow = $("echo-compare-row");
+  if (state.echo.view === "verdict" && modelBtn && mineBtn && compareRow) {
+    if (!modelOk) {
+      modelBtn.classList.add("hidden");
+      compareRow.classList.add("is-single");
+    } else {
+      modelBtn.classList.remove("hidden");
+      compareRow.classList.remove("is-single");
+      const playingModel = role === "verdict-model";
+      modelBtn.textContent = playingModel ? "■ Stop Model" : "▶ Hear Model";
+      modelBtn.classList.toggle("is-playing", playingModel);
+    }
+    const playingMine = role === "verdict-mine";
+    mineBtn.textContent = playingMine ? "■ Stop Mine" : "▶ Hear Mine";
+    mineBtn.classList.toggle("is-playing", playingMine);
+  }
+}
+
+async function playEchoModel(role) {
+  const phrase = state.echo.phrases[state.echo.index];
+  if (!phrase) return false;
+  if (state.echo.playingRole === role) {
+    stopActiveAudio();
+    return false;
+  }
+  stopActiveAudio();
+  recorder.unlockFromGesture();
+
+  // Prefer bundled offline mono .m4a clip
+  if (phrase.modelAudioUrl && !state.echo.modelFailed[phrase.modelAudioUrl]) {
+    const key = "echo-model-" + (state.currentPassage ? state.currentPassage.id : "wp") + "-" + phrase.index;
+    const buf = await clipPlayer.preloadUrl(key, phrase.modelAudioUrl);
+    if (buf) {
+      state.echo.modelDurations[phrase.modelAudioUrl] = Math.round(buf.duration);
+      state.echo.playingRole = role;
+      updateEchoPlaybackButtons();
+      if (role === "ready-model") startEchoSweep(buf.duration * 1000);
+      const ok = await clipPlayer.playUrl(key, phrase.modelAudioUrl, {
+        playTag: role,
+        onEnded: () => {
+          if (state.echo.playingRole === role) {
+            state.echo.playingRole = null;
+            stopEchoSweep();
+            updateEchoPlaybackButtons();
+          }
+        }
+      });
+      if (ok) return true;
+    } else {
+      state.echo.modelFailed[phrase.modelAudioUrl] = true;
+    }
+  }
+
+  // Graceful fallback to local browser speechSynthesis for non-flagship passages
+  if (isSpeechSynthAvailable()) {
+    try {
+      window.speechSynthesis.cancel();
+      const utt = new SpeechSynthesisUtterance(phrase.text);
+      utt.lang = "en-US";
+      utt.rate = 0.95;
+      state.echo.speechUtterance = utt;
+      state.echo.playingRole = role;
+      updateEchoPlaybackButtons();
+      const estMs = Math.max(2000, (countWords(phrase.text) / 135) * 60000);
+      if (role === "ready-model") startEchoSweep(estMs);
+      utt.onend = () => {
+        if (state.echo.playingRole === role) {
+          state.echo.playingRole = null;
+          state.echo.speechUtterance = null;
+          stopEchoSweep();
+          updateEchoPlaybackButtons();
+        }
+      };
+      utt.onerror = () => {
+        if (state.echo.playingRole === role) {
+          state.echo.playingRole = null;
+          state.echo.speechUtterance = null;
+          stopEchoSweep();
+          updateEchoPlaybackButtons();
+        }
+      };
+      window.speechSynthesis.speak(utt);
+      return true;
+    } catch {
+      stopEchoPlayback();
+      updateEchoPlaybackButtons();
+      return false;
+    }
+  }
+
+  updateEchoPlaybackButtons();
+  return false;
+}
+
+async function playEchoMine() {
+  const take = state.echo.takes[state.echo.index];
+  if (!take || !take.wavBlob) return false;
+  if (state.echo.playingRole === "verdict-mine") {
+    stopActiveAudio();
+    return false;
+  }
+  stopActiveAudio();
+  recorder.unlockFromGesture();
+  state.echo.playingRole = "verdict-mine";
+  updateEchoPlaybackButtons();
+  const ok = await clipPlayer.playRange({
+    key: take.clipKey,
+    wavBlob: take.wavBlob,
+    startSec: 0,
+    endSec: null,
+    playTag: "verdict-mine",
+    onEnded: () => {
+      if (state.echo.playingRole === "verdict-mine") {
+        state.echo.playingRole = null;
+        updateEchoPlaybackButtons();
+      }
+    }
+  });
+  if (!ok) {
+    state.echo.playingRole = null;
+    updateEchoPlaybackButtons();
+  }
+  return ok;
+}
+
+function drawSmoothCurve(ctx, pts, xForIdx, yForSt) {
+  let segment = [];
+  const flush = () => {
+    if (segment.length < 2) {
+      segment = [];
+      return;
+    }
+    ctx.beginPath();
+    ctx.moveTo(segment[0].x, segment[0].y);
+    for (let i = 1; i < segment.length - 1; i++) {
+      const xc = (segment[i].x + segment[i + 1].x) / 2;
+      const yc = (segment[i].y + segment[i + 1].y) / 2;
+      ctx.quadraticCurveTo(segment[i].x, segment[i].y, xc, yc);
+    }
+    const last = segment[segment.length - 1];
+    ctx.lineTo(last.x, last.y);
+    ctx.stroke();
+    segment = [];
+  };
+
+  for (let i = 0; i < pts.length; i++) {
+    const v = pts[i];
+    if (!Number.isFinite(v)) {
+      flush();
+    } else {
+      segment.push({ x: xForIdx(i), y: yForSt(v) });
+    }
+  }
+  flush();
+}
+
+function drawEchoContourCanvas(canvas, targetContour, userContour, fixResult) {
+  if (!canvas) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = Math.max(260, Math.floor(canvas.clientWidth || 320));
+  const h = 108;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.scale(dpr, dpr);
+
+  const bgCanvas = cssVar("--sc-bg-canvas");
+  const targetColor = cssVar("--sc-meter-target");
+  const userColor = cssVar("--sc-accent");
+  const borderSubtle = cssVar("--sc-border-subtle");
+  const mutedText = cssVar("--sc-text-muted");
+
+  ctx.fillStyle = bgCanvas;
+  ctx.fillRect(0, 0, w, h);
+
+  const padL = 12;
+  const padR = 14;
+  const padT = 14;
+  const padB = 22;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+
+  // Shaded final 20% Close window
+  const closeX = padL + plotW * 0.80;
+  ctx.fillStyle = "rgba(29, 78, 216, 0.06)";
+  ctx.fillRect(closeX, padT - 4, plotW * 0.20 + 2, plotH + 6);
+
+  // Midline (0 st reference)
+  const midY = padT + plotH / 2;
+  ctx.save();
+  ctx.strokeStyle = borderSubtle;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([3, 3]);
+  ctx.beginPath();
+  ctx.moveTo(padL, midY);
+  ctx.lineTo(w - padR, midY);
+  ctx.stroke();
+  ctx.restore();
+
+  const n = (targetContour && targetContour.length) || 24;
+  const xForIdx = (i) => padL + (n > 1 ? (i / (n - 1)) * plotW : 0);
+  const yForSt = (st) => {
+    const clamped = Math.max(-6, Math.min(6, st));
+    return padT + ((6 - clamped) / 12) * plotH;
+  };
+
+  // 1. Target contour: dashed 2.5px (--sc-meter-target), hollow circle end marker
+  if (Array.isArray(targetContour) && targetContour.length >= 2) {
+    ctx.save();
+    ctx.strokeStyle = targetColor;
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = "round";
+    ctx.setLineDash([6, 4]);
+    drawSmoothCurve(ctx, targetContour, xForIdx, yForSt);
+    ctx.setLineDash([]);
+    const lastT = targetContour[targetContour.length - 1];
+    const tx = xForIdx(targetContour.length - 1);
+    const ty = yForSt(lastT);
+    ctx.beginPath();
+    ctx.arc(tx, ty, 4.5, 0, Math.PI * 2);
+    ctx.fillStyle = bgCanvas;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = targetColor;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 2. User contour: solid 3px (--sc-accent), filled circle end marker (only if reliable)
+  const reliable = Boolean(userContour && userContour.reliable && Array.isArray(userContour.points));
+  if (reliable) {
+    ctx.save();
+    ctx.strokeStyle = userColor;
+    ctx.lineWidth = 3;
+    ctx.lineCap = "round";
+    ctx.setLineDash([]);
+    drawSmoothCurve(ctx, userContour.points, xForIdx, yForSt);
+    let lastIdx = -1;
+    for (let i = userContour.points.length - 1; i >= 0; i--) {
+      if (Number.isFinite(userContour.points[i])) { lastIdx = i; break; }
+    }
+    if (lastIdx >= 0) {
+      const ux = xForIdx(lastIdx);
+      const uy = yForSt(userContour.points[lastIdx]);
+      ctx.beginPath();
+      ctx.arc(ux, uy, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = userColor;
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // Axis labels: Start & Close
+  ctx.fillStyle = mutedText;
+  ctx.font = "600 11px Inter, -apple-system, sans-serif";
+  ctx.textBaseline = "bottom";
+  ctx.textAlign = "left";
+  ctx.fillText("Start", padL, h - 4);
+  ctx.textAlign = "right";
+  ctx.fillText("Close", w - padR, h - 4);
+
+  const label = !reliable
+    ? "Pitch contour comparison: target steps down at the close; your recording could not be measured cleanly."
+    : fixResult && fixResult.passed
+      ? "Pitch contour comparison: target steps down at the close; your voice matched with a clear downward close."
+      : "Pitch contour comparison: target steps down at the close; " + (fixResult ? fixResult.fix : "adjust your close.");
+  canvas.setAttribute("aria-label", label);
+}
+
+async function processEchoCapture(capture, { interruptedNotice = false, autoStopped = false } = {}) {
+  const phrase = state.echo.phrases[state.echo.index];
+  const metrics = analyzeAudio(capture.samples, capture.sampleRate, {
+    scriptWordCount: phrase ? countWords(phrase.text) : null,
+    completedReadAloud: true
+  });
+  const contour = extractNormalizedContour(metrics, 24);
+  const fixResult = selectPhraseFix(metrics, phrase, contour);
+  const wavBlob = encodePcm16kWav(capture.samples, capture.sampleRate) || capture.blob;
+  const clipKey = "echo-mine-" + (state.currentPassage ? state.currentPassage.id : "wp") + "-" + state.echo.index + "-" + Date.now();
+
+  state.echo.takes[state.echo.index] = {
+    phraseIndex: state.echo.index,
+    durationSec: Number((capture.durationSec || metrics.durationSec || 0).toFixed(1)),
+    metrics,
+    contour,
+    fixResult,
+    wavBlob,
+    clipKey,
+    autoStopped,
+    interruptedNotice
+  };
+
+  state.echo.view = "verdict";
+  renderEchoView();
+  announce("Line " + (state.echo.index + 1) + " verdict: " + fixResult.fix);
+}
+
+function renderEchoView() {
+  const phrases = state.echo.phrases;
+  if (!phrases.length) initEchoForCurrentPassage();
+  const total = state.echo.phrases.length;
+  const idx = Math.max(0, Math.min(total - 1, state.echo.index));
+  state.echo.index = idx;
+  const phrase = state.echo.phrases[idx];
+  const passage = state.currentPassage || WARMUP_PASSAGES[0];
+  const topic = passage.topic || "Warm-Up";
+  const view = state.echo.view;
+
+  $("echo-state-ready").classList.toggle("hidden", view !== "ready");
+  $("echo-state-recording").classList.toggle("hidden", view !== "recording");
+  $("echo-state-verdict").classList.toggle("hidden", view !== "verdict");
+  $("echo-state-complete").classList.toggle("hidden", view !== "complete");
+
+  const statusRow = $("echo-dock-status-row");
+  const statusEl = $("echo-dock-status");
+  const autoStopBtn = $("btn-echo-autostop");
+  const timerEl = $("echo-dock-timer");
+  const ctaPair = $("echo-cta-pair");
+  const ctaStop = $("echo-cta-stop");
+  const secBtn = $("btn-echo-secondary");
+  const priBtn = $("btn-echo-primary");
+
+  statusRow.classList.toggle("is-recording", view === "recording");
+  autoStopBtn.classList.toggle("hidden", view !== "recording");
+  ctaPair.classList.toggle("hidden", view === "recording");
+  ctaStop.classList.toggle("hidden", view !== "recording");
+
+  const stage = $("warmup-stage");
+  if (stage) stage.scrollTop = 0;
+
+  if (view === "ready") {
+    $("echo-step-pill").textContent = "Line " + (idx + 1) + " of " + total + " · " + topic;
+    const linesEl = $("echo-phrase-lines");
+    linesEl.innerHTML = phrase.lines
+      .map((line) => {
+        const wordsHtml = line
+          .split(" ")
+          .map((w) => '<span class="echo-word">' + escapeHtml(w) + "</span>")
+          .join(" ");
+        return '<span class="echo-line">' + wordsHtml + "</span>";
+      })
+      .join("");
+    statusEl.textContent = "Line " + (idx + 1) + " of " + total + " · Ready";
+    timerEl.textContent = "0:00";
+    priBtn.textContent = "Record Line";
+    secBtn.classList.remove("hidden");
+    ctaPair.classList.remove("is-single");
+    updateEchoPlaybackButtons();
+    announce("Line " + (idx + 1) + " of " + total + " ready");
+  } else if (view === "recording") {
+    $("echo-listen-label").textContent = "Listening · Line " + (idx + 1) + " of " + total;
+    $("echo-rec-phrase").innerHTML = phrase.lines
+      .map((line) => '<span class="echo-line">' + escapeHtml(line) + "</span>")
+      .join("");
+    const nextPhrase = state.echo.phrases[idx + 1];
+    if (nextPhrase) {
+      $("echo-lookahead-kicker").textContent = "UP NEXT";
+      $("echo-lookahead-text").textContent = nextPhrase.text;
+    } else {
+      $("echo-lookahead-kicker").textContent = "FINAL LINE";
+      $("echo-lookahead-text").textContent = "Land your last two words low and pause.";
+    }
+    statusEl.textContent = state.autoStop ? "Auto-stop 1.8s" : "Tap Stop when done";
+    applyAutoStopButtons();
+  } else if (view === "verdict") {
+    const take = state.echo.takes[idx];
+    const fix = take ? take.fixResult : { tone: "block", badge: "Unmeasurable", fix: "No recording found — retry this line.", passed: false };
+    $("echo-verdict-title").textContent = "Line " + (idx + 1) + " of " + total + " · Verdict";
+    const badgeEl = $("echo-verdict-badge");
+    badgeEl.textContent = fix.badge;
+    badgeEl.classList.toggle("is-ok", fix.tone === "ok");
+    badgeEl.classList.toggle("is-block", fix.tone === "block");
+
+    const fixBox = $("echo-fix-box");
+    fixBox.textContent = fix.fix;
+    fixBox.classList.toggle("is-ok", fix.tone === "ok");
+    fixBox.classList.toggle("is-block", fix.tone === "block");
+
+    const unmeasEl = $("echo-contour-unmeasurable");
+    const isUnmeas = !take || !take.contour || !take.contour.reliable;
+    unmeasEl.classList.toggle("hidden", !isUnmeas);
+
+    drawEchoContourCanvas($("echo-contour-canvas"), phrase.targetContour, take ? take.contour : null, fix);
+
+    const durSec = take ? take.durationSec : 0;
+    statusEl.textContent = "Line " + (idx + 1) + " of " + total + " · " + durSec.toFixed(1) + "s recorded";
+    timerEl.textContent = formatTime(durSec);
+    secBtn.classList.remove("hidden");
+    secBtn.classList.remove("is-playing");
+    ctaPair.classList.remove("is-single");
+    secBtn.textContent = "Retry";
+    priBtn.textContent = idx + 1 < total ? "Next Line →" : "Finish Set →";
+    updateEchoPlaybackButtons();
+  } else if (view === "complete") {
+    const takes = state.echo.takes.filter(Boolean);
+    const landedCount = takes.filter((t) => t.fixResult && t.fixResult.passed).length;
+    const avgDur = takes.length
+      ? takes.reduce((a, t) => a + (t.durationSec || 0), 0) / takes.length
+      : 0;
+    $("echo-complete-title").textContent = "All " + total + " lines echoed";
+    $("echo-complete-summary").textContent = landedCount + " of " + total + " landed low · Avg " + avgDur.toFixed(1) + "s per line";
+
+    const rowsEl = $("echo-complete-rows");
+    rowsEl.innerHTML = state.echo.phrases
+      .map((ph, i) => {
+        const t = state.echo.takes[i];
+        const passed = t && t.fixResult && t.fixResult.passed;
+        const isBlock = t && t.fixResult && t.fixResult.tone === "block";
+        const icon = passed ? "✓" : "•";
+        const iconCls = passed ? "" : isBlock ? "is-block" : "is-warn";
+        const label = passed ? "Landed low" : isBlock ? "Unmeasurable" : "1 tweak";
+        const snippet = ph.text.split(" ").slice(0, 4).join(" ");
+        return '<li class="echo-complete-row">' +
+          '<span class="echo-row-left"><span class="echo-row-icon ' + iconCls + '">' + icon + '</span>' +
+          '<span>Line ' + (i + 1) + ' · ' + escapeHtml(snippet) + '</span></span>' +
+          '<span class="echo-row-status ' + iconCls + '">' + label + '</span>' +
+          '</li>';
+      })
+      .join("");
+
+    statusEl.textContent = topic + " · " + total + " of " + total + " done";
+    timerEl.textContent = "✓";
+    secBtn.classList.remove("hidden");
+    secBtn.classList.remove("is-playing");
+    ctaPair.classList.remove("is-single");
+    secBtn.textContent = "Repeat Set";
+    priBtn.textContent = "Run Full Script →";
+    announce("All " + total + " lines complete");
+  }
+}
+
 function bindEvents() {
   document.querySelectorAll(".mode-tab").forEach((tab) => {
     tab.addEventListener("click", () => setMode(tab.getAttribute("data-mode")));
@@ -2552,6 +3263,58 @@ function bindEvents() {
   });
 
   $("btn-shuffle").addEventListener("click", () => shufflePassage());
+
+  // v4.1 Phrase Echo Mode Toggle & Controls
+  $("btn-warmup-mode-echo").addEventListener("click", () => setWarmupMode("echo"));
+  $("btn-warmup-mode-full").addEventListener("click", () => setWarmupMode("full"));
+  $("btn-echo-new").addEventListener("click", () => shufflePassage());
+  $("btn-echo-autostop").addEventListener("click", () => {
+    state.autoStop = !state.autoStop;
+    savePrefs({ autoStop: state.autoStop });
+    applyAutoStopButtons();
+    if (state.recording && state.activeSlot === "echo") {
+      $("echo-dock-status").textContent = state.autoStop ? "Auto-stop 1.8s" : "Tap Stop when done";
+    }
+  });
+  $("btn-echo-stop").addEventListener("click", () => {
+    if (state.recording && state.activeSlot === "echo") finishRecording();
+  });
+  $("btn-echo-hear-model").addEventListener("click", () => playEchoModel("verdict-model"));
+  $("btn-echo-hear-mine").addEventListener("click", () => playEchoMine());
+  $("btn-echo-secondary").addEventListener("click", () => {
+    if (state.echo.view === "ready") {
+      playEchoModel("ready-model");
+    } else if (state.echo.view === "verdict") {
+      stopActiveAudio();
+      state.echo.takes[state.echo.index] = null;
+      state.echo.view = "ready";
+      renderEchoView();
+    } else if (state.echo.view === "complete") {
+      stopActiveAudio();
+      state.echo.index = 0;
+      state.echo.takes = [];
+      state.echo.view = "ready";
+      renderEchoView();
+    }
+  });
+  $("btn-echo-primary").addEventListener("click", () => {
+    if (state.echo.view === "ready") {
+      stopActiveAudio();
+      beginRecording("echo");
+    } else if (state.echo.view === "verdict") {
+      stopActiveAudio();
+      if (state.echo.index + 1 < state.echo.phrases.length) {
+        state.echo.index++;
+        state.echo.view = "ready";
+        renderEchoView();
+      } else {
+        state.echo.view = "complete";
+        renderEchoView();
+      }
+    } else if (state.echo.view === "complete") {
+      setWarmupMode("full");
+    }
+  });
   $("btn-exit-benchmark").addEventListener("click", () => shufflePassage());
 
   const toggleAutoStop = () => {
@@ -2899,6 +3662,7 @@ window.__speechCoachTest = {
     state.activeSlot = null;
     if (state.timerInterval) clearInterval(state.timerInterval);
     stopPacerRaf();
+    setWarmupModeToggleDisabled(false);
     updateCtaButtons();
   },
   triggerFreshRetake() {
@@ -2911,6 +3675,35 @@ window.__speechCoachTest = {
   },
   setMode(m) {
     setMode(m);
+  },
+  setWarmupMode(m) {
+    setWarmupMode(m);
+  },
+  selectPassageById(id) {
+    const found = WARMUP_PASSAGES.find((p) => p.id === id);
+    if (!found) return false;
+    state.benchmarkMode = false;
+    state.currentPassage = found;
+    renderWarmupPassage();
+    initEchoForCurrentPassage();
+    setWarmupView("ready");
+    return true;
+  },
+  getEchoState() {
+    return {
+      warmupMode: state.warmupMode,
+      passageId: state.currentPassage ? state.currentPassage.id : null,
+      phraseCount: state.echo.phrases.length,
+      index: state.echo.index,
+      view: state.echo.view,
+      playingRole: state.echo.playingRole,
+      takesCompleted: state.echo.takes.filter(Boolean).length,
+      currentFix: state.echo.takes[state.echo.index] ? state.echo.takes[state.echo.index].fixResult : null
+    };
+  },
+  echoGoComplete() {
+    state.echo.view = "complete";
+    renderEchoView();
   },
   getState() {
     return {
@@ -2988,11 +3781,25 @@ async function init() {
   state.benchmarkHistory = await store.getBenchmarkHistory();
   state.dailyProgress = await store.getDailyProgress(todayKey());
 
+  // v4.1: load persisted Warm-Up mode ("echo" default | "full")
+  state.warmupMode = loadWarmupMode();
+  const echoModeBtn = $("btn-warmup-mode-echo");
+  const fullModeBtn = $("btn-warmup-mode-full");
+  if (echoModeBtn) echoModeBtn.setAttribute("aria-pressed", state.warmupMode === "echo" ? "true" : "false");
+  if (fullModeBtn) fullModeBtn.setAttribute("aria-pressed", state.warmupMode === "full" ? "true" : "false");
+
   // v3.1: every page load = Fresh Randomized Warm-Up (never the passage last shown, 14-day cooldown).
+  // First-time Phrase Echo load starts on flagship wp-01 ("Portfolio Cut") with bundled offline .m4a clips.
   state.benchmarkMode = false;
   const lastShown = loadLastShownPassage();
   state.lastShownPassageId = lastShown;
-  state.currentPassage = selectNextPassage(state.passageHistory, Date.now(), lastShown ? [lastShown] : []);
+  if (state.warmupMode === "echo" && !lastShown && state.passageHistory.length === 0) {
+    state.currentPassage = WARMUP_PASSAGES[0];
+  } else {
+    state.currentPassage = selectNextPassage(state.passageHistory, Date.now(), lastShown ? [lastShown] : []);
+  }
+  renderWarmupPassage();
+  initEchoForCurrentPassage();
 
   document.querySelectorAll(".pace-btn").forEach((b) => {
     b.setAttribute("aria-pressed", Number(b.getAttribute("data-wpm")) === state.pacerWpm ? "true" : "false");

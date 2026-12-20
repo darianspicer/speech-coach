@@ -1249,3 +1249,151 @@ export class AutoStopDetector {
     };
   }
 }
+
+// ==========================================================================
+// Speech Coach v4.1 — Phrase Echo Contour Extraction & 1-Fix Selector
+// ==========================================================================
+
+/**
+ * Resamples voiced tracePoints from analyzeAudio() onto numPoints (default 24)
+ * evenly spaced normalized-time samples in [-6, +6] semitones.
+ * Unvoiced gaps > 250ms become null breaks (never jagged drops to zero).
+ */
+export function extractNormalizedContour(analysis, numPoints = 24) {
+  if (!analysis || !analysis.reliable || !Array.isArray(analysis.tracePoints)) {
+    return { reliable: false, points: null, closeSlopeSt: null, voicedCount: 0 };
+  }
+  const voiced = analysis.tracePoints.filter((p) => p && Number.isFinite(p.t) && Number.isFinite(p.st));
+  if (voiced.length < 3) {
+    return { reliable: false, points: null, closeSlopeSt: null, voicedCount: voiced.length };
+  }
+
+  const tStart = voiced[0].t;
+  const tEnd = voiced[voiced.length - 1].t;
+  const span = Math.max(0.05, tEnd - tStart);
+  const points = new Array(numPoints).fill(null);
+
+  let cursor = 0;
+  for (let i = 0; i < numPoints; i++) {
+    const u = numPoints > 1 ? i / (numPoints - 1) : 0;
+    const t = tStart + u * span;
+    while (cursor < voiced.length - 1 && voiced[cursor + 1].t < t) {
+      cursor++;
+    }
+    const left = voiced[cursor];
+    const right = voiced[Math.min(voiced.length - 1, cursor + 1)];
+    if (!left || !right) {
+      points[i] = null;
+      continue;
+    }
+    const gap = right.t - left.t;
+    if (gap > 0.25 && t > left.t + 0.08 && t < right.t - 0.08) {
+      points[i] = null;
+      continue;
+    }
+    let val;
+    if (gap < 1e-6) {
+      val = left.st;
+    } else {
+      const alpha = Math.max(0, Math.min(1, (t - left.t) / gap));
+      val = left.st + alpha * (right.st - left.st);
+    }
+    points[i] = Number(Math.max(-6, Math.min(6, val)).toFixed(2));
+  }
+
+  // Compute closeSlopeSt from clauseEndSlopes (preferred) or final 20% vs middle body of contour
+  let closeSlopeSt = null;
+  if (Array.isArray(analysis.clauseEndSlopes) && analysis.clauseEndSlopes.length > 0) {
+    const finiteSlopes = analysis.clauseEndSlopes.filter((v) => Number.isFinite(v));
+    if (finiteSlopes.length > 0) {
+      closeSlopeSt = finiteSlopes[finiteSlopes.length - 1];
+    }
+  }
+  if (!Number.isFinite(closeSlopeSt)) {
+    const midStart = Math.floor(numPoints * 0.35);
+    const midEnd = Math.floor(numPoints * 0.78);
+    const tailStart = Math.floor(numPoints * 0.80);
+    const midVals = points.slice(midStart, midEnd).filter((v) => Number.isFinite(v));
+    const tailVals = points.slice(tailStart).filter((v) => Number.isFinite(v));
+    if (midVals.length > 0 && tailVals.length > 0) {
+      const midMean = midVals.reduce((a, b) => a + b, 0) / midVals.length;
+      const tailMean = tailVals.reduce((a, b) => a + b, 0) / tailVals.length;
+      closeSlopeSt = Number((tailMean - midMean).toFixed(2));
+    }
+  }
+
+  return {
+    reliable: true,
+    points,
+    closeSlopeSt: Number.isFinite(closeSlopeSt) ? Number(closeSlopeSt.toFixed(2)) : null,
+    voicedCount: voiced.length
+  };
+}
+
+/**
+ * Deterministic 1-fix selector per UX spec §4.6 & §8.3:
+ * 1. !reliable -> Unmeasurable
+ * 2. risingEndings > 0 || closeSlopeSt > -0.6 -> Downward close fix
+ * 3. trailingOff === true -> Breath support fix
+ * 4. pitchSpreadSt < 2.0 -> Mid-phrase stress lift fix
+ * 5. Else -> Clean landing pass
+ */
+export function selectPhraseFix(analysis, phrase = null, contour = null) {
+  const c = contour || extractNormalizedContour(analysis, 24);
+  if (!analysis || !analysis.reliable || !c.reliable) {
+    const reason = (analysis && analysis.guardReason) || "Couldn't measure pitch cleanly — speak the whole line and retry.";
+    return {
+      tone: "block",
+      badge: "Unmeasurable",
+      fix: reason,
+      passed: false,
+      code: "unmeasurable",
+      closeSlopeSt: null
+    };
+  }
+
+  const lastTwo = (phrase && phrase.lastTwoWords) || "the phrase";
+  const closeSlopeSt = c.closeSlopeSt;
+
+  if ((analysis.risingEndings || 0) > 0 || (Number.isFinite(closeSlopeSt) && closeSlopeSt > -0.6)) {
+    return {
+      tone: "warn",
+      badge: "1 tweak",
+      fix: `Drop your pitch slightly on the last two words ("${lastTwo}") like a period.`,
+      passed: false,
+      code: "close_drop",
+      closeSlopeSt
+    };
+  }
+
+  if (analysis.trailingOff === true) {
+    return {
+      tone: "warn",
+      badge: "1 tweak",
+      fix: "Keep steady breath support through the final word — your volume faded at the close.",
+      passed: false,
+      code: "breath_support",
+      closeSlopeSt
+    };
+  }
+
+  if ((Number(analysis.pitchSpreadSt) || 0) < 2.0) {
+    return {
+      tone: "warn",
+      badge: "1 tweak",
+      fix: "Lift one key word in the middle of the phrase so the sentence has shape.",
+      passed: false,
+      code: "mid_stress",
+      closeSlopeSt
+    };
+  }
+
+  return {
+    tone: "ok",
+    badge: "Landed low ✓",
+    fix: "Clean landing — steady energy and a clear downward close. Ready for the next line.",
+    passed: true,
+    code: "clean",
+    closeSlopeSt
+  };
+}
