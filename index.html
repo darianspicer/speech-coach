@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Speech Coach</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="./tokens.css?v=4.1.1" />
-  <link rel="stylesheet" href="./styles.css?v=4.1.1" />
+  <link rel="stylesheet" href="./tokens.css?v=4.2.0" />
+  <link rel="stylesheet" href="./styles.css?v=4.2.0" />
 </head>
 <body>
   <div class="app-shell">
@@ -43,8 +43,9 @@
       <div id="warmup-chrome" class="warmup-chrome">
         <div id="echo-mode-bar" class="echo-mode-bar">
           <div class="echo-mode-toggle" role="group" aria-label="Warm-Up mode">
-            <button id="btn-warmup-mode-echo" class="echo-mode-btn" type="button" data-warmup-mode="echo" aria-pressed="true">Phrase Echo</button>
-            <button id="btn-warmup-mode-full" class="echo-mode-btn" type="button" data-warmup-mode="full" aria-pressed="false">Full Script</button>
+            <button id="btn-warmup-mode-fade" class="echo-mode-btn" type="button" data-warmup-mode="fade" aria-pressed="true">Fade</button>
+            <button id="btn-warmup-mode-echo" class="echo-mode-btn" type="button" data-warmup-mode="echo" aria-pressed="false">Phrase</button>
+            <button id="btn-warmup-mode-full" class="echo-mode-btn" type="button" data-warmup-mode="full" aria-pressed="false">Script</button>
           </div>
           <button id="btn-warmup-cues-help" class="btn-cues-help" type="button" aria-haspopup="dialog" aria-label="Hear the difference: 20-second cue examples">
             <span class="cues-help-pill">? Cues<span class="cues-unseen-dot" aria-hidden="true"></span></span>
@@ -74,8 +75,98 @@
       <div class="stage-frame">
       <div id="warmup-stage" class="teleprompter-stage">
         <div class="teleprompter-inner">
+          <!-- v4.2: FADING SCAFFOLD (4 States — Default Warm-Up Mode) -->
+          <div id="warmup-fade-wrap" class="fade-wrap">
+            <!-- State 1: Ready (R1 3-Beat Spine / R2 3 Anchors / R3 Blank Cold Take) -->
+            <div id="fade-state-ready" class="fade-state">
+              <div class="fade-meta-row">
+                <div class="fade-progress-group">
+                  <span id="fade-dots-ready" class="fade-dots" aria-hidden="true"></span>
+                  <span id="fade-round-kicker" class="fade-round-kicker">Round 1 of 3 · 3-Beat Spine</span>
+                </div>
+                <button id="btn-fade-new-prompt" class="fade-new-btn" type="button" aria-label="Load a new executive prompt">New Prompt</button>
+              </div>
+              <div id="fade-ready-card" class="fade-card">
+                <p id="fade-ready-question" class="fade-question"></p>
+                <div class="fade-divider" aria-hidden="true"></div>
+                <div id="fade-ready-scaffold" class="fade-scaffold"></div>
+              </div>
+              <p id="fade-ready-helper" class="fade-helper">Speak in your own words. Pauses up to 3s are fine.</p>
+            </div>
+
+            <!-- State 2: Unscripted Recording (Calm, Zero Clutter, Tap-to-Stop Default) -->
+            <div id="fade-state-recording" class="fade-state hidden">
+              <div class="fade-rec-head">
+                <div class="fade-listen-pill" role="status">
+                  <span id="fade-voice-dot" class="fade-voice-dot" aria-hidden="true"></span>
+                  <span id="fade-listen-label">Listening · Round 1 of 3</span>
+                </div>
+                <span id="fade-rec-timer" class="fade-rec-timer">0:00</span>
+              </div>
+              <div id="fade-rec-card" class="fade-card">
+                <p id="fade-rec-question" class="fade-question"></p>
+                <div class="fade-divider" aria-hidden="true"></div>
+                <div id="fade-rec-scaffold" class="fade-scaffold"></div>
+              </div>
+              <p class="fade-helper">Take a breath if you need one. Tap Done to finish.</p>
+            </div>
+
+            <!-- State 3: Fast Round Transition (R1->R2 / R2->R3, OPP-4A Safe) -->
+            <div id="fade-state-transition" class="fade-state hidden">
+              <div class="fade-meta-row fade-meta-compact">
+                <div class="fade-progress-group">
+                  <span id="fade-dots-trans" class="fade-dots" aria-hidden="true"></span>
+                  <span id="fade-trans-kicker" class="fade-round-kicker">Round 1 Captured</span>
+                </div>
+              </div>
+              <div class="fade-card fade-trans-card">
+                <span id="fade-trans-badge" class="fade-badge fade-badge-ok">✓ Steady closes</span>
+                <h2 id="fade-trans-title" class="fade-trans-title">Round 1 landed cleanly.</h2>
+                <p id="fade-trans-body" class="fade-trans-body"></p>
+                <div class="fade-divider" aria-hidden="true"></div>
+                <p id="fade-trans-next" class="fade-trans-next">Up next: 3 single-word anchors only.</p>
+              </div>
+            </div>
+
+            <!-- Edge State: Unmeasurable / Silent / Too Short Recovery -->
+            <div id="fade-state-unmeasurable" class="fade-state hidden">
+              <div class="fade-meta-row fade-meta-compact">
+                <div class="fade-progress-group">
+                  <span id="fade-dots-unmeas" class="fade-dots" aria-hidden="true"></span>
+                  <span id="fade-unmeas-kicker" class="fade-round-kicker">Round 1 · Retry Needed</span>
+                </div>
+              </div>
+              <div class="fade-card fade-trans-card">
+                <span class="fade-badge fade-badge-neutral">— Unmeasurable</span>
+                <h2 id="fade-unmeas-title" class="fade-trans-title">Not enough clean voice</h2>
+                <p id="fade-unmeas-body" class="fade-trans-body">Not enough clean voice to measure closes (too quiet, too short, or clipped). Hold phone at arm's length and try again.</p>
+              </div>
+            </div>
+
+            <!-- State 4: Fade Complete (R1->R2->R3 Stability Delta Verdict) -->
+            <div id="fade-state-complete" class="fade-state hidden">
+              <div class="fade-verdict-card">
+                <div class="fade-verdict-head">
+                  <span class="fade-verdict-kicker">FADE COMPLETE</span>
+                  <span id="fade-verdict-badge" class="fade-badge fade-badge-ok">✓ Held Steady</span>
+                </div>
+                <div class="fade-delta-table" role="table" aria-label="Round 1 to Round 3 stability comparison">
+                  <div class="fade-delta-row fade-delta-hdr" role="row">
+                    <span role="columnheader">Round</span>
+                    <span role="columnheader">Close Ratio</span>
+                    <span role="columnheader">Rising</span>
+                    <span role="columnheader">Act. WPM</span>
+                  </div>
+                  <div id="fade-delta-rows" role="rowgroup"></div>
+                </div>
+                <p id="fade-takeaway" class="fade-takeaway" role="status"></p>
+                <button id="btn-fade-hear-cold" class="fade-hear-btn" type="button" aria-pressed="false">▶ Hear Cold Take</button>
+              </div>
+            </div>
+          </div>
+
           <!-- v4.1: PHRASE ECHO + LOOKAHEAD (4 States) -->
-          <div id="warmup-echo-wrap" class="echo-wrap">
+          <div id="warmup-echo-wrap" class="echo-wrap hidden">
             <!-- State 1: Before (Ready / Hear Line) -->
             <div id="echo-state-ready" class="echo-state">
               <div class="echo-meta-row">
@@ -166,8 +257,31 @@
           <div id="warmup-level-fill" class="dock-level-fill"></div>
         </div>
         <div class="dock-inner">
+          <!-- v4.2 Fading Scaffold Dock Controls -->
+          <div id="warmup-fade-dock" class="fade-dock">
+            <div id="fade-dock-status-row" class="dock-controls fade-dock-status-row">
+              <span id="fade-dock-status" class="dock-status">Round 1 of 3 · Tap Done when finished</span>
+              <button id="btn-fade-autostop" class="fade-autostop-btn hidden" type="button" aria-pressed="false">Auto-stop 3.5s</button>
+              <span id="fade-dock-timer" class="dock-timer">0:00</span>
+            </div>
+            <div id="fade-cta-single">
+              <button id="btn-fade-primary" class="btn-cta" type="button">Start Round 1</button>
+            </div>
+            <div id="fade-cta-stop" class="hidden">
+              <button id="btn-fade-stop" class="btn-cta btn-cta-stop" type="button">■ Done</button>
+            </div>
+            <div id="fade-cta-trans" class="cta-pair hidden">
+              <button id="btn-fade-trans-retry" class="btn-cta-secondary fade-sec-btn" type="button">Retry Round 1</button>
+              <button id="btn-fade-trans-next" class="btn-cta" type="button">Fade to 3 Anchors →</button>
+            </div>
+            <div id="fade-cta-complete" class="cta-pair hidden">
+              <button id="btn-fade-retry-cold" class="btn-cta-secondary fade-sec-btn" type="button">Retry Cold Take</button>
+              <button id="btn-fade-new-final" class="btn-cta" type="button">New Prompt</button>
+            </div>
+          </div>
+
           <!-- v4.1 Phrase Echo Dock Controls -->
-          <div id="warmup-echo-dock" class="echo-dock">
+          <div id="warmup-echo-dock" class="echo-dock hidden">
             <div id="echo-dock-status-row" class="dock-controls echo-dock-status-row">
               <span id="echo-dock-status" class="dock-status">Line 1 of 5 · Ready</span>
               <button id="btn-echo-autostop" class="cue-toggle hidden" type="button" aria-pressed="true">Auto-stop</button>
@@ -449,6 +563,6 @@
     </div>
   </div>
 
-  <script type="module" src="./app.js?v=4.1.1"></script>
+  <script type="module" src="./app.js?v=4.2.0"></script>
 </body>
 </html>

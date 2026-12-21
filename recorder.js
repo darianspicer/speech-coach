@@ -1,7 +1,7 @@
 // Speech Coach v1 — Mic, AudioContext Gesture Unlock, MediaRecorder Codec Probe + WAV Fallback
 // Optional webkitSpeechRecognition is OFF by default; graceful fallback to Acoustic-Only Mode.
 
-import { yinPitchFrame, resampleTo16k, TARGET_SR } from "./dsp.js?v=4.1.1";
+import { yinPitchFrame, resampleTo16k, TARGET_SR } from "./dsp.js?v=4.2.0";
 
 export const MIME_PROBE_ORDER = [
   "audio/mp4;codecs=mp4a.40.2",
