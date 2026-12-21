@@ -3516,3 +3516,9 @@ audio {
     transform: none !important;
   }
 }
+
+/* v4.2.1 Polish: prevent arrow wrap on 390px State 3 transition CTA */
+#btn-fade-trans-next,
+#fade-cta-trans .btn-cta {
+  white-space: nowrap;
+}

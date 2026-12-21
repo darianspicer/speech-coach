@@ -551,7 +551,7 @@ export function segmentPassageToPhrases(passage) {
       text,
       lines: breakPhraseIntoLines(text, 34),
       lastTwoWords: extractLastTwoWords(text),
-      modelAudioUrl: index < flagshipCount ? `./audio/phrases/${passage.id}-p${index}.m4a` : null,
+      modelAudioUrl: index < flagshipCount ? `./audio/phrases/${passage.id}-p${index}.m4a?v=4.2.1` : null,
       targetContour: [...targetContour]
     }));
 }
