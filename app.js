@@ -14,7 +14,7 @@ import {
   COUNTDOWN_BEAT_MS,
   COUNTDOWN_SPEAK_MS,
   segmentPassageToPhrases
-} from "./drills.js?v=4.2.0";
+} from "./drills.js?v=4.2.1";
 import {
   analyzeAudio,
   analyzeTranscriptText,
@@ -22,8 +22,8 @@ import {
   AutoStopDetector,
   extractNormalizedContour,
   selectPhraseFix
-} from "./dsp.js?v=4.2.0";
-import { SpeechRecorder, encodeWavBlob, encodePcm16kWav, ClipPlayer, isSpeechRecognitionSupported } from "./recorder.js?v=4.2.0";
+} from "./dsp.js?v=4.2.1";
+import { SpeechRecorder, encodeWavBlob, encodePcm16kWav, ClipPlayer, isSpeechRecognitionSupported } from "./recorder.js?v=4.2.1";
 import {
   DEFAULT_PACK_ID,
   INTERVIEW_TRACKS,
@@ -33,9 +33,9 @@ import {
   loadManifest,
   loadPackById,
   buildPillLabel
-} from "./packs.js?v=4.2.0";
-import { store, loadPrefs, savePrefs, loadLastShownPassage, saveLastShownPassage, DEFAULT_PACER_WPM, PACER_WPM_OPTIONS } from "./storage.js?v=4.2.0";
-import { FADE_PROMPTS, FADE_MIN_DURATION_SEC, evaluateFadeRound, evaluateFadeSession } from "./prompts-fade.js?v=4.2.0";
+} from "./packs.js?v=4.2.1";
+import { store, loadPrefs, savePrefs, loadLastShownPassage, saveLastShownPassage, DEFAULT_PACER_WPM, PACER_WPM_OPTIONS } from "./storage.js?v=4.2.1";
+import { FADE_PROMPTS, FADE_MIN_DURATION_SEC, evaluateFadeRound, evaluateFadeSession } from "./prompts-fade.js?v=4.2.1";
 
 const $ = (id) => document.getElementById(id);
 const todayKey = () => new Date().toISOString().slice(0, 10);
@@ -807,7 +807,7 @@ function setWarmupView(view) {
     $("warmup-fade-wrap").classList.remove("hidden");
     $("warmup-fade-dock").classList.remove("hidden");
     const wCuesBtn = $("btn-warmup-cues-help");
-    if (wCuesBtn) wCuesBtn.classList.remove("hidden");
+    if (wCuesBtn) wCuesBtn.classList.add("hidden");
     renderFadeView();
     return;
   }
@@ -908,8 +908,7 @@ function startTimerLoop(slot) {
     const elapsed = (performance.now() - state.recStartMs) / 1000;
     if (slot === "fade") {
       const tStr = formatTime(elapsed);
-      if ($("fade-rec-timer")) $("fade-rec-timer").textContent = tStr;
-      if ($("fade-dock-timer")) $("fade-dock-timer").textContent = tStr;
+        if ($("fade-dock-timer")) $("fade-dock-timer").textContent = tStr;
     } else if (slot === "echo") {
       $("echo-dock-timer").textContent = formatTime(elapsed);
       if (elapsed >= 18) {
@@ -1051,7 +1050,6 @@ function markRecordingStarted(slot) {
     state.fade.view = "recording";
     setWarmupModeToggleDisabled(true);
     renderFadeView();
-    if ($("fade-rec-timer")) $("fade-rec-timer").textContent = "0:00";
     if ($("fade-dock-timer")) $("fade-dock-timer").textContent = "0:00";
     announce("Recording round " + state.fade.round + " of 3");
   } else if (slot === "echo") {
@@ -2701,7 +2699,7 @@ async function triggerExportJson() {
 // ==========================================================================
 // Speech Coach v4.1 — Phrase Echo + Lookahead Engine (Scoped to #panel-warmup)
 // ==========================================================================
-const WARMUP_MODE_KEY = "sc_warmup_mode";
+const WARMUP_MODE_KEY = "sc_warmup_mode_v421";
 
 function loadWarmupMode() {
   try {
@@ -2777,11 +2775,11 @@ function initEchoForCurrentPassage() {
 
 const ECHO_SEEN_KEY = "sc_echo_seen_v1";
 const FLAGSHIP_MODEL_DURATIONS = {
-  "./audio/phrases/wp-01-p0.m4a": 8,
-  "./audio/phrases/wp-01-p1.m4a": 8,
-  "./audio/phrases/wp-01-p2.m4a": 6,
-  "./audio/phrases/wp-01-p3.m4a": 6,
-  "./audio/phrases/wp-01-p4.m4a": 5
+  "./audio/phrases/wp-01-p0.m4a": 7,
+  "./audio/phrases/wp-01-p1.m4a": 7,
+  "./audio/phrases/wp-01-p2.m4a": 5,
+  "./audio/phrases/wp-01-p3.m4a": 5,
+  "./audio/phrases/wp-01-p4.m4a": 4
 };
 
 function markEchoSeen() {
@@ -2791,8 +2789,9 @@ function markEchoSeen() {
 function preloadFlagshipDurations(phrases) {
   for (const ph of phrases) {
     if (!ph.modelAudioUrl) continue;
-    if (!state.echo.modelDurations[ph.modelAudioUrl] && FLAGSHIP_MODEL_DURATIONS[ph.modelAudioUrl]) {
-      state.echo.modelDurations[ph.modelAudioUrl] = FLAGSHIP_MODEL_DURATIONS[ph.modelAudioUrl];
+    const baseAudioUrl = ph.modelAudioUrl.split("?")[0];
+    if (!state.echo.modelDurations[ph.modelAudioUrl] && FLAGSHIP_MODEL_DURATIONS[baseAudioUrl]) {
+      state.echo.modelDurations[ph.modelAudioUrl] = FLAGSHIP_MODEL_DURATIONS[baseAudioUrl];
     }
     const key = "echo-model-" + (state.currentPassage ? state.currentPassage.id : "wp") + "-" + ph.index;
     // Pure network prefetch: zero AudioContexts created on page load (iOS Safari hardware limit safe)
@@ -3542,7 +3541,7 @@ function renderFadeView() {
     }
     if ($("btn-fade-trans-retry")) $("btn-fade-trans-retry").textContent = "Retry Round " + round;
     if ($("btn-fade-trans-next")) {
-      $("btn-fade-trans-next").textContent = round === 1 ? "Fade to 3 Anchors →" : "Go Cold →";
+      $("btn-fade-trans-next").textContent = round === 1 ? "3 Anchors →" : "Go Cold →";
     }
     const durSec = sum ? sum.durationSec : 0;
     if (dockStatus) dockStatus.textContent = "Round " + round + " of 3 complete";
@@ -3579,8 +3578,11 @@ function renderFadeView() {
     const rowsEl = $("fade-delta-rows");
     if (rowsEl) {
       rowsEl.innerHTML = rowDefs.map(({ label, sum, isCold }) => {
+        const downCount = sum && sum.measurable && sum.downwardCloseRatio !== null
+          ? (Number.isFinite(sum.downwardCloses) ? sum.downwardCloses : Math.max(0, Math.round(sum.downwardCloseRatio * sum.measuredClauses)))
+          : 0;
         const ratioCell = sum && sum.measurable && sum.downwardCloseRatio !== null
-          ? sum.downwardCloseRatio.toFixed(2) + '<span class="fade-delta-sub">(' + sum.measuredClauses + '/' + sum.clauseCount + ')</span>'
+          ? sum.downwardCloseRatio.toFixed(2) + '<span class="fade-delta-sub">(' + downCount + '/' + sum.measuredClauses + ')</span>'
           : "—";
         const risingCell = sum && sum.measurable && sum.risingEndings !== null ? String(sum.risingEndings) : "—";
         const wpmCell = sum && sum.measurable && sum.activeWpm ? String(sum.activeWpm) : "—";
@@ -3979,7 +3981,7 @@ function bindEvents() {
     $("btn-cues-close").focus();
     // Gently preload local AAC clips in background (same-origin, ~68 KB total)
     for (const c of CUE_CLIPS) {
-      clipPlayer.preloadUrl("cue:" + c, "./audio/cues/" + c + ".m4a").catch(() => {});
+      clipPlayer.preloadUrl("cue:" + c, "./audio/cues/" + c + ".m4a?v=4.2.1").catch(() => {});
     }
   }
 
@@ -4009,7 +4011,7 @@ function bindEvents() {
       recorder.unlockFromGesture();
       const clip = btn.getAttribute("data-cue-clip");
       const tag = btn.getAttribute("data-play-tag") || ("cue:" + clip);
-      clipPlayer.playUrl("cue:" + clip, "./audio/cues/" + clip + ".m4a", { playTag: tag });
+      clipPlayer.playUrl("cue:" + clip, "./audio/cues/" + clip + ".m4a?v=4.2.1", { playTag: tag });
     });
   });
   document.addEventListener("keydown", (ev) => {

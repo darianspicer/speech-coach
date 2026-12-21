@@ -2,9 +2,9 @@
 // Works identically in browser and Node.js for deterministic 36-case evals.
 // Ratified P4/U4: end-of-sentence energy drop compares final 15–20% voiced energy against clause MEDIAN ("vs median").
 
-import { FILLER_PATTERNS, DATED_PHRASE_PATTERNS, countWords } from "./drills.js?v=4.2.0";
+import { FILLER_PATTERNS, DATED_PHRASE_PATTERNS, countWords } from "./drills.js?v=4.2.1";
 
-export const DSP_VERSION = "4.2.0";
+export const DSP_VERSION = "4.2.1";
 export const TARGET_SR = 16000;
 
 export function resampleTo16k(samples, sampleRate) {
@@ -828,6 +828,7 @@ export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
     monotone,
     clauseCount: validClauseCount,
     measuredClauses,
+    downwardCloses: measuredGoodCloses,
     measuredGoodCloses,
     downwardCloseRatio: reliable && measuredClauses > 0
       ? Number((measuredGoodCloses / measuredClauses).toFixed(2))

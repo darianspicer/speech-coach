@@ -79,6 +79,7 @@ export const FADE_MIN_DURATION_SEC = 4.0;
 export function evaluateFadeRound(analysis, durationSec = null) {
   const dur = Number.isFinite(durationSec) ? durationSec : Number(analysis?.durationSec || 0);
   const measuredClauses = Number(analysis?.measuredClauses || 0);
+  const rawDownward = analysis?.downwardCloses;
   const clauseCount = Number(analysis?.clauseCount || 0);
   const reliable = Boolean(analysis?.reliable) && dur >= FADE_MIN_DURATION_SEC && measuredClauses > 0;
 
@@ -88,6 +89,7 @@ export function evaluateFadeRound(analysis, durationSec = null) {
       durationSec: Number(dur.toFixed(1)),
       downwardCloseRatio: null,
       measuredClauses,
+      downwardCloses: 0,
       clauseCount,
       risingEndings: null,
       activeWpm: null,
@@ -112,6 +114,7 @@ export function evaluateFadeRound(analysis, durationSec = null) {
     durationSec: Number(dur.toFixed(1)),
     downwardCloseRatio: ratio,
     measuredClauses,
+    downwardCloses: Number.isFinite(rawDownward) ? Number(rawDownward) : Math.max(0, Math.round(ratio * measuredClauses)),
     clauseCount,
     risingEndings,
     activeWpm,
