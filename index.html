@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Speech Coach</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="./tokens.css?v=4.2.1" />
-  <link rel="stylesheet" href="./styles.css?v=4.2.1" />
+  <link rel="stylesheet" href="./tokens.css?v=4.2.2" />
+  <link rel="stylesheet" href="./styles.css?v=4.2.2" />
 </head>
 <body>
   <div class="app-shell">
@@ -78,12 +78,23 @@
           <!-- v4.2: FADING SCAFFOLD (4 States — Default Warm-Up Mode) -->
           <div id="warmup-fade-wrap" class="fade-wrap">
             <!-- State 1: Ready (R1 3-Beat Spine / R2 3 Anchors / R3 Blank Cold Take) -->
-            <div id="fade-state-ready" class="fade-state">
+            <div id="fade-state-ready" class="fade-state is-onboard-open">
+              <section id="fade-onboard" class="fade-onboard" role="button" tabindex="0" aria-expanded="true" aria-label="Hide how Fade works">
+                <p id="fade-onboard-goal" class="fade-onboard-goal" tabindex="-1">Hold your calm voice without a script.</p>
+                <ol class="fade-onboard-steps" aria-label="Three rounds: support fades from 3 beats to 3 words to a blank take">
+                  <li class="fade-onboard-step is-current" data-step="1" aria-current="step"><span class="fade-onboard-num" aria-hidden="true">1</span>3 beats</li>
+                  <li class="fade-onboard-arrow" aria-hidden="true">→</li>
+                  <li class="fade-onboard-step" data-step="2"><span class="fade-onboard-num" aria-hidden="true">2</span>3 words</li>
+                  <li class="fade-onboard-arrow" aria-hidden="true">→</li>
+                  <li class="fade-onboard-step" data-step="3"><span class="fade-onboard-num" aria-hidden="true">3</span>Blank take</li>
+                </ol>
+              </section>
               <div class="fade-meta-row">
                 <div class="fade-progress-group">
                   <span id="fade-dots-ready" class="fade-dots" aria-hidden="true"></span>
-                  <span id="fade-round-kicker" class="fade-round-kicker">Round 1 of 3 · 3-Beat Spine</span>
+                  <span id="fade-round-kicker" class="fade-round-kicker">Round 1 of 3<span class="kicker-detail"> · 3-Beat Spine</span></span>
                 </div>
+                <button id="btn-fade-how" class="fade-how-btn hidden" type="button" aria-expanded="false" aria-controls="fade-onboard" aria-label="How Fade works"><span class="fade-how-ico" aria-hidden="true">?</span></button>
                 <button id="btn-fade-new-prompt" class="fade-new-btn" type="button" aria-label="Load a new executive prompt">New Prompt</button>
               </div>
               <div id="fade-ready-card" class="fade-card">
@@ -259,8 +270,8 @@
           <!-- v4.2 Fading Scaffold Dock Controls -->
           <div id="warmup-fade-dock" class="fade-dock">
             <div id="fade-dock-status-row" class="dock-controls fade-dock-status-row">
-              <span id="fade-dock-status" class="dock-status">Round 1 of 3 · Tap Done when finished</span>
-              <button id="btn-fade-autostop" class="fade-autostop-btn hidden" type="button" aria-pressed="false">Auto-stop 3.5s</button>
+              <span id="fade-dock-status" class="dock-status">Round 1 of 3 · Tap Done or pause 3.5s to finish</span>
+              <button id="btn-fade-autostop" class="fade-autostop-btn hidden" type="button" aria-pressed="true" aria-label="Auto-stop after 3.5 seconds of silence">Auto-stop 3.5s</button>
               <span id="fade-dock-timer" class="dock-timer">0:00</span>
             </div>
             <div id="fade-cta-single">
@@ -562,6 +573,6 @@
     </div>
   </div>
 
-  <script type="module" src="./app.js?v=4.2.1"></script>
+  <script type="module" src="./app.js?v=4.2.2"></script>
 </body>
 </html>
