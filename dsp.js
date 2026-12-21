@@ -2,9 +2,9 @@
 // Works identically in browser and Node.js for deterministic 36-case evals.
 // Ratified P4/U4: end-of-sentence energy drop compares final 15–20% voiced energy against clause MEDIAN ("vs median").
 
-import { FILLER_PATTERNS, DATED_PHRASE_PATTERNS, countWords } from "./drills.js?v=4.2.1";
+import { FILLER_PATTERNS, DATED_PHRASE_PATTERNS, countWords } from "./drills.js?v=4.2.2";
 
-export const DSP_VERSION = "4.2.1";
+export const DSP_VERSION = "4.2.2";
 export const TARGET_SR = 16000;
 
 export function resampleTo16k(samples, sampleRate) {
@@ -1170,7 +1170,7 @@ export class AutoStopDetector {
     expectedReadSec = 0,
     silenceTriggerSec,
     countdownStartSec,
-    minSpeechSec = 1.5,
+    minSpeechSec,
     minReadFraction = 0.75,
     cancelVoiceSec = 0.12,
     hardCapSec,
@@ -1178,12 +1178,16 @@ export class AutoStopDetector {
     maxRiseDbPerSec = 3.0
   } = {}) {
     this.mode = mode;
-    this.silenceTriggerSec = silenceTriggerSec ?? (mode === "fade" ? 3.5 : mode === "warmup" ? 1.8 : 2.5);
-    this.countdownStartSec = countdownStartSec ?? (mode === "fade" ? 2.0 : mode === "warmup" ? 0.7 : 0.8);
-    this.minSpeechSec = minSpeechSec;
-    this.minElapsedSec = mode === "warmup" ? Math.max(minSpeechSec, expectedReadSec * minReadFraction) : minSpeechSec;
+    const isShortMode = mode === "fade" || mode === "echo" || (mode === "warmup" && expectedReadSec <= 10);
+    this.silenceTriggerSec = silenceTriggerSec ?? (mode === "fade" ? 3.5 : (mode === "warmup" || mode === "echo") ? 1.8 : 2.5);
+    this.countdownStartSec = countdownStartSec ?? (mode === "fade" ? 2.0 : (mode === "warmup" || mode === "echo") ? 0.7 : 0.8);
+    this.minSpeechSec = minSpeechSec ?? (isShortMode ? 0.8 : 1.5);
+    // Preserve long Script guardrails (expectedReadSec > 10s); remove rigid 75% lockout on short Fade/Phrase/Warm-Up takes
+    this.minElapsedSec = (mode === "warmup" && expectedReadSec > 10)
+      ? Math.max(this.minSpeechSec, expectedReadSec * minReadFraction)
+      : this.minSpeechSec;
     this.cancelVoiceSec = cancelVoiceSec;
-    this.hardCapSec = hardCapSec ?? (mode === "fade" ? 60 : mode === "warmup" ? 120 : 180);
+    this.hardCapSec = hardCapSec ?? (mode === "fade" ? 60 : (mode === "warmup" || mode === "echo") ? 120 : 180);
     this.floorWindowSec = floorWindowSec;
     this.maxRiseDbPerSec = maxRiseDbPerSec;
 
@@ -1196,7 +1200,8 @@ export class AutoStopDetector {
     this.speechSec = 0;
     this.silenceSec = 0;
     this.voicedStreakSec = 0;
-    this.noiseFloorDb = -58;
+    this._floorCalibrated = false;
+    this.noiseFloorDb = -96; // Calibrated from actual input without a hard -58 dBFS bias
     this.floorSamples = [];
     this.recentFrames = []; // { t, db } rolling 3s window of non-zero frames
     this.inVoice = false;
@@ -1231,24 +1236,35 @@ export class AutoStopDetector {
       if (this.floorSamples.length < 15) {
         this.floorSamples.push(db);
         const sorted = [...this.floorSamples].sort((a, b) => a - b);
-        this.noiseFloorDb = sorted[Math.floor(sorted.length * 0.15)];
+        const rawSeed = sorted[Math.floor(sorted.length * 0.15)];
+        // Cap initial seed at -42 dBFS so immediate quiet speech (~-32 dBFS, 0.025 linear) never masquerades as room noise
+        this.noiseFloorDb = Math.min(rawSeed, -42);
+        this._floorCalibrated = true;
       } else {
         const sorted = this.recentFrames.map((x) => x.db).sort((a, b) => a - b);
         const targetFloor = sorted[Math.floor(sorted.length * 0.15)];
-        if (targetFloor < this.noiseFloorDb) {
+        if (!this._floorCalibrated) {
+          this.noiseFloorDb = Math.min(targetFloor, -42);
+          this._floorCalibrated = true;
+        } else if (targetFloor < this.noiseFloorDb) {
           // Fall fast when room quiets down
           this.noiseFloorDb = this.noiseFloorDb * 0.75 + targetFloor * 0.25;
         } else if (targetFloor > this.noiseFloorDb) {
-          // Rise slowly (~3 dB/s) so rising HVAC/AGC noise floors never lock out silence detection
-          const maxStep = this.maxRiseDbPerSec * dt;
-          this.noiseFloorDb = Math.min(targetFloor, this.noiseFloorDb + maxStep);
+          // Rise slowly (~3 dB/s) so rising HVAC/AGC noise floors never lock out silence detection,
+          // but cap rise during active voice at -40 dBFS so continuous quiet speech (-32 dBFS) stays voiced
+          const cappedTarget = this.inVoice ? Math.min(targetFloor, -40) : targetFloor;
+          if (cappedTarget > this.noiseFloorDb) {
+            const maxStep = this.maxRiseDbPerSec * dt;
+            this.noiseFloorDb = Math.min(cappedTarget, this.noiseFloorDb + maxStep);
+          }
         }
       }
     }
 
-    // Hysteresis thresholds: voice ON at floor + 8 dB (clamped [-48, -18]), voice OFF at floor + 4 dB (clamped [-52, -22])
-    const voiceOnDb = Math.max(-48, Math.min(-18, this.noiseFloorDb + 8));
-    const voiceOffDb = Math.max(-52, Math.min(-22, this.noiseFloorDb + 4));
+    // Hysteresis thresholds: calibrated for quiet iPhone speech (~-32 dBFS / 0.025 linear)
+    const effectiveFloor = !this._floorCalibrated ? -50 : this.noiseFloorDb;
+    const voiceOnDb = Math.max(-52, Math.min(-24, effectiveFloor + 6));
+    const voiceOffDb = Math.max(-56, Math.min(-28, effectiveFloor + 3));
 
     if (!isValidFrame) {
       this.inVoice = false;

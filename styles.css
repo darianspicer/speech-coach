@@ -3522,3 +3522,155 @@ audio {
 #fade-cta-trans .btn-cta {
   white-space: nowrap;
 }
+
+/* ==========================================================================
+   Speech Coach v4.2.2 — First-Run Fade Onboarding Strip & Ready-Only Trims
+   Zero edits to Recording/Transition/Complete/Phrase/Script/Drill/Scorecard.
+   ========================================================================== */
+#fade-onboard {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 12px;
+  background: var(--sc-bg-sunken);
+  border-radius: var(--sc-radius-md);
+  cursor: pointer;
+}
+
+#fade-onboard:focus-visible,
+.fade-how-btn:focus-visible {
+  outline: 2px solid var(--sc-focus);
+  outline-offset: 2px;
+}
+
+.fade-onboard-goal {
+  margin: 0;
+  font-family: var(--sc-font-display);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--sc-text-primary);
+}
+
+.fade-onboard-goal:focus {
+  outline: none;
+}
+
+.fade-onboard-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.fade-onboard-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--sc-font-body);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--sc-text-secondary);
+  white-space: nowrap;
+}
+
+.fade-onboard-step.is-current {
+  font-weight: 700;
+  color: var(--sc-text-primary);
+}
+
+.fade-onboard-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--sc-radius-pill);
+  border: 1.5px solid var(--sc-text-secondary);
+  background: var(--sc-bg-surface);
+  font-family: var(--sc-font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--sc-text-secondary);
+  flex-shrink: 0;
+}
+
+.fade-onboard-step.is-current .fade-onboard-num {
+  background: var(--sc-accent);
+  border-color: var(--sc-accent);
+  color: var(--sc-text-on-accent);
+}
+
+.fade-onboard-step.is-done .fade-onboard-num {
+  background: var(--sc-ok-soft);
+  border-color: var(--sc-ok);
+  color: var(--sc-ok);
+}
+
+.fade-onboard-arrow {
+  color: var(--sc-text-muted);
+  font-size: 13px;
+}
+
+.fade-how-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: var(--sc-text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.fade-how-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--sc-radius-pill);
+  border: 1.5px solid var(--sc-text-secondary);
+  font-family: var(--sc-font-display);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--sc-text-secondary);
+}
+
+/* Fade Ready-only Delete-Before-Add spacing trims (390x600 + 34px safe) */
+#fade-ready-helper {
+  display: none;
+}
+
+#panel-warmup.is-fade-mode #warmup-stage {
+  padding-top: 4px;
+  padding-bottom: 0;
+}
+
+#fade-state-ready {
+  gap: 4px;
+}
+
+#fade-state-ready .fade-card {
+  padding: 10px;
+  gap: 8px;
+}
+
+#fade-state-ready .fade-spine-list {
+  gap: 4px;
+}
+
+#fade-state-ready.is-onboard-collapsed .kicker-detail {
+  display: none;
+}

@@ -14,7 +14,7 @@ import {
   COUNTDOWN_BEAT_MS,
   COUNTDOWN_SPEAK_MS,
   segmentPassageToPhrases
-} from "./drills.js?v=4.2.1";
+} from "./drills.js?v=4.2.2";
 import {
   analyzeAudio,
   analyzeTranscriptText,
@@ -22,8 +22,8 @@ import {
   AutoStopDetector,
   extractNormalizedContour,
   selectPhraseFix
-} from "./dsp.js?v=4.2.1";
-import { SpeechRecorder, encodeWavBlob, encodePcm16kWav, ClipPlayer, isSpeechRecognitionSupported } from "./recorder.js?v=4.2.1";
+} from "./dsp.js?v=4.2.2";
+import { SpeechRecorder, encodeWavBlob, encodePcm16kWav, ClipPlayer, isSpeechRecognitionSupported } from "./recorder.js?v=4.2.2";
 import {
   DEFAULT_PACK_ID,
   INTERVIEW_TRACKS,
@@ -33,9 +33,9 @@ import {
   loadManifest,
   loadPackById,
   buildPillLabel
-} from "./packs.js?v=4.2.1";
-import { store, loadPrefs, savePrefs, loadLastShownPassage, saveLastShownPassage, DEFAULT_PACER_WPM, PACER_WPM_OPTIONS } from "./storage.js?v=4.2.1";
-import { FADE_PROMPTS, FADE_MIN_DURATION_SEC, evaluateFadeRound, evaluateFadeSession } from "./prompts-fade.js?v=4.2.1";
+} from "./packs.js?v=4.2.2";
+import { store, loadPrefs, savePrefs, loadLastShownPassage, saveLastShownPassage, DEFAULT_PACER_WPM, PACER_WPM_OPTIONS } from "./storage.js?v=4.2.2";
+import { FADE_PROMPTS, FADE_MIN_DURATION_SEC, evaluateFadeRound, evaluateFadeSession } from "./prompts-fade.js?v=4.2.2";
 
 const $ = (id) => document.getElementById(id);
 const todayKey = () => new Date().toISOString().slice(0, 10);
@@ -90,7 +90,7 @@ const state = {
     promptIndex: 0,
     round: 1, // 1 = 3-Beat Spine, 2 = 3 Anchors, 3 = Blank Cold Take
     view: "ready", // "ready" | "recording" | "transition" | "unmeasurable" | "complete"
-    autoStop: false, // Tap-to-Stop default; optional 3.5s auto-stop (never 2.2s)
+    autoStop: true, // v4.2.2: ON by default (in-memory; 3.5s trailing silence; 1-tap toggle OFF)
     takes: [null, null, null], // [R1, R2, R3] -> { analysis, summary, wavBlob, clipKey }
     playingCold: false
   },
@@ -1054,7 +1054,7 @@ function markRecordingStarted(slot) {
     announce("Recording round " + state.fade.round + " of 3");
   } else if (slot === "echo") {
     state.autoStopDetector = new AutoStopDetector({
-      mode: "warmup",
+      mode: "echo",
       expectedReadSec: 4.0,
       silenceTriggerSec: 1.8,
       hardCapSec: 25
@@ -1456,6 +1456,9 @@ function bindVerdictPlayback(container) {
     return;
   }
   const audio = new Audio(url);
+  audio.volume = 1.0;
+  audio.playsInline = true;
+  audio.setAttribute("playsinline", "");
   playBtn.addEventListener("click", () => {
     if (!audio.paused) {
       audio.pause();
@@ -2935,7 +2938,7 @@ async function playEchoModel(role) {
     return false;
   }
   stopActiveAudio();
-  recorder.unlockFromGesture();
+  clipPlayer.unlockFromGesture();
 
   // Prefer bundled offline mono .m4a clip
   if (phrase.modelAudioUrl && !state.echo.modelFailed[phrase.modelAudioUrl]) {
@@ -3027,7 +3030,7 @@ async function playEchoMine() {
     return false;
   }
   stopActiveAudio();
-  recorder.unlockFromGesture();
+  clipPlayer.unlockFromGesture();
   state.echo.playingRole = "verdict-mine";
   updateEchoPlaybackButtons();
   const ok = await clipPlayer.playRange({
@@ -3431,6 +3434,22 @@ function updateFadeColdPlayBtn() {
   }
 }
 
+const FADE_ONBOARD_KEY = "sc_fade_onboard_v422";
+
+function isFadeOnboardExpanded() {
+  try {
+    return localStorage.getItem(FADE_ONBOARD_KEY) !== "done";
+  } catch {
+    return true;
+  }
+}
+
+function setFadeOnboardState(val) {
+  try {
+    localStorage.setItem(FADE_ONBOARD_KEY, val === "done" ? "done" : "open");
+  } catch {}
+}
+
 function renderFadeView() {
   const prompt = getCurrentFadePrompt();
   const round = state.fade.round;
@@ -3470,10 +3489,10 @@ function renderFadeView() {
   if (ctaTrans) ctaTrans.classList.toggle("hidden", view !== "transition");
   if (ctaComplete) ctaComplete.classList.toggle("hidden", view !== "complete");
 
-  const kickerLabels = {
-    1: "Round 1 of 3 · 3-Beat Spine",
-    2: "Round 2 of 3 · 3 Anchors",
-    3: "Round 3 of 3 · Blank Cold Take"
+  const kickerDetails = {
+    1: "3-Beat Spine",
+    2: "3 Anchors",
+    3: "Blank Cold Take"
   };
   const helperLabels = {
     1: "Speak in your own words. Pauses up to 3s are fine.",
@@ -3487,14 +3506,46 @@ function renderFadeView() {
   };
 
   if (view === "ready") {
+    const onboardExpanded = isFadeOnboardExpanded();
+    if (sReady) {
+      sReady.classList.toggle("is-onboard-open", onboardExpanded);
+      sReady.classList.toggle("is-onboard-collapsed", !onboardExpanded);
+    }
+    const onboardEl = $("fade-onboard");
+    const howBtn = $("btn-fade-how");
+    if (onboardEl) {
+      onboardEl.classList.toggle("hidden", !onboardExpanded);
+      onboardEl.setAttribute("aria-expanded", onboardExpanded ? "true" : "false");
+      onboardEl.querySelectorAll(".fade-onboard-step").forEach((li) => {
+        const stepNum = Number(li.getAttribute("data-step"));
+        const isCurrent = stepNum === round;
+        const isDone = stepNum < round;
+        li.classList.toggle("is-current", isCurrent);
+        li.classList.toggle("is-done", isDone);
+        if (isCurrent) li.setAttribute("aria-current", "step");
+        else li.removeAttribute("aria-current");
+        const numEl = li.querySelector(".fade-onboard-num");
+        if (numEl) numEl.textContent = isDone ? "\u2713" : String(stepNum);
+      });
+    }
+    if (howBtn) {
+      howBtn.classList.toggle("hidden", onboardExpanded);
+      howBtn.setAttribute("aria-expanded", onboardExpanded ? "true" : "false");
+    }
     if ($("fade-dots-ready")) $("fade-dots-ready").innerHTML = renderFadeDotsHtml(round, round - 1);
-    if ($("fade-round-kicker")) $("fade-round-kicker").textContent = kickerLabels[round];
+    if ($("fade-round-kicker")) {
+      $("fade-round-kicker").innerHTML = "Round " + round + ' of 3<span class="kicker-detail"> · ' + kickerDetails[round] + "</span>";
+    }
     if ($("btn-fade-new-prompt")) $("btn-fade-new-prompt").classList.toggle("hidden", round !== 1);
     if ($("fade-ready-question")) $("fade-ready-question").textContent = "\u201c" + prompt.question + "\u201d";
     if ($("fade-ready-scaffold")) $("fade-ready-scaffold").innerHTML = buildFadeScaffoldHtml(prompt, round);
     if ($("fade-ready-helper")) $("fade-ready-helper").textContent = helperLabels[round];
     if ($("btn-fade-primary")) $("btn-fade-primary").textContent = primaryLabels[round];
-    if (dockStatus) dockStatus.textContent = "Round " + round + " of 3 · Tap Done when finished";
+    if (dockStatus) {
+      dockStatus.textContent = state.fade.autoStop
+        ? "Round " + round + " of 3 · Tap Done or pause 3.5s to finish"
+        : "Round " + round + " of 3 · Tap Done when finished";
+    }
     if (dockTimer) dockTimer.textContent = "0:00";
   } else if (view === "recording") {
     if ($("fade-listen-label")) $("fade-listen-label").textContent = "Listening · Round " + round + " of 3";
@@ -3617,7 +3668,7 @@ async function processFadeCapture(capture) {
   const durationSec = capture.durationSec != null ? capture.durationSec : pcm.length / sr;
   const analysis = analyzeAudio(pcm, sr);
   const summary = evaluateFadeRound(analysis, durationSec);
-  const wavBlob = capture.blob || (pcm.length ? encodeWavBlob(pcm, sr) : null);
+  const wavBlob = (pcm.length ? encodePcm16kWav(pcm, sr) : null) || capture.blob;
   const round = state.fade.round;
   const clipKey = "fade-p" + state.fade.promptIndex + "-r" + round + "-" + Date.now();
 
@@ -3630,6 +3681,10 @@ async function processFadeCapture(capture) {
   }
 
   state.fade.takes[round - 1] = { analysis, summary, wavBlob, clipKey };
+  // Auto-collapse first-run onboarding strip once Round 1 is captured and measurable
+  if (round === 1) {
+    setFadeOnboardState("done");
+  }
   if (round < 3) {
     state.fade.view = "transition";
     renderFadeView();
@@ -3652,7 +3707,7 @@ async function playFadeColdTake() {
     return false;
   }
   stopActiveAudio();
-  recorder.unlockFromGesture();
+  clipPlayer.unlockFromGesture();
   state.fade.playingCold = true;
   updateFadeColdPlayBtn();
   const ok = await clipPlayer.playRange({
@@ -3745,6 +3800,29 @@ function bindEvents() {
 
   // v4.1 Phrase Echo Mode Toggle & Controls
   $("btn-warmup-mode-fade").addEventListener("click", () => setWarmupMode("fade"));
+  if ($("btn-fade-how")) {
+    $("btn-fade-how").addEventListener("click", () => {
+      setFadeOnboardState("open");
+      renderFadeView();
+      const goalEl = $("fade-onboard-goal");
+      if (goalEl) goalEl.focus();
+    });
+  }
+  if ($("fade-onboard")) {
+    const collapseOnboard = () => {
+      setFadeOnboardState("done");
+      renderFadeView();
+      const howBtn = $("btn-fade-how");
+      if (howBtn) howBtn.focus();
+    };
+    $("fade-onboard").addEventListener("click", collapseOnboard);
+    $("fade-onboard").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        collapseOnboard();
+      }
+    });
+  }
   $("btn-fade-new-prompt").addEventListener("click", () => loadNextFadePrompt());
   $("btn-fade-primary").addEventListener("click", () => {
     if (state.fade.view === "unmeasurable") {
@@ -3981,7 +4059,7 @@ function bindEvents() {
     $("btn-cues-close").focus();
     // Gently preload local AAC clips in background (same-origin, ~68 KB total)
     for (const c of CUE_CLIPS) {
-      clipPlayer.preloadUrl("cue:" + c, "./audio/cues/" + c + ".m4a?v=4.2.1").catch(() => {});
+      clipPlayer.preloadUrl("cue:" + c, "./audio/cues/" + c + ".m4a?v=4.2.2").catch(() => {});
     }
   }
 
@@ -4008,10 +4086,10 @@ function bindEvents() {
   });
   document.querySelectorAll(".cues-play-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      recorder.unlockFromGesture();
+      clipPlayer.unlockFromGesture();
       const clip = btn.getAttribute("data-cue-clip");
       const tag = btn.getAttribute("data-play-tag") || ("cue:" + clip);
-      clipPlayer.playUrl("cue:" + clip, "./audio/cues/" + clip + ".m4a?v=4.2.1", { playTag: tag });
+      clipPlayer.playUrl("cue:" + clip, "./audio/cues/" + clip + ".m4a?v=4.2.2", { playTag: tag });
     });
   });
   document.addEventListener("keydown", (ev) => {

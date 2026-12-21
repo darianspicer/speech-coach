@@ -1,7 +1,7 @@
 // Speech Coach v1 — Mic, AudioContext Gesture Unlock, MediaRecorder Codec Probe + WAV Fallback
 // Optional webkitSpeechRecognition is OFF by default; graceful fallback to Acoustic-Only Mode.
 
-import { yinPitchFrame, resampleTo16k, TARGET_SR } from "./dsp.js?v=4.2.1";
+import { yinPitchFrame, resampleTo16k, TARGET_SR } from "./dsp.js?v=4.2.2";
 
 export const MIME_PROBE_ORDER = [
   "audio/mp4;codecs=mp4a.40.2",
@@ -24,8 +24,54 @@ export function probeSupportedMimeType() {
   return "";
 }
 
-export function encodeWavBlob(float32Samples, sampleRate = TARGET_SR) {
-  const numSamples = float32Samples.length;
+/**
+ * Playback-only peak normalization + soft-knee limiter.
+ * - Never mutates input Float32Array (raw PCM stays bit-for-bit untouched for DSP).
+ * - Targets -1.5 dBFS peak with a hard +24 dB max gain cap so near-silent clips do not blast floor noise.
+ * - Smooth tanh soft-limiter above 90% of ceiling ensures zero hard-clipping and strict peak <= targetPeakDb.
+ */
+export function normalizePlaybackPcm(
+  float32Samples,
+  { targetPeakDb = -1.5, maxGainDb = 24, silenceFloorLinear = 1e-4 } = {}
+) {
+  const n = float32Samples ? float32Samples.length : 0;
+  const out = new Float32Array(n);
+  if (n === 0) return out;
+
+  let peak = 0;
+  for (let i = 0; i < n; i++) {
+    const a = Math.abs(float32Samples[i]);
+    if (a > peak) peak = a;
+  }
+
+  // Pure digital silence (below -80 dBFS): return untouched silence
+  if (peak < silenceFloorLinear) {
+    out.set(float32Samples);
+    return out;
+  }
+
+  const ceiling = Math.pow(10, targetPeakDb / 20); // ~0.8414 for -1.5 dBFS
+  const maxGain = Math.pow(10, maxGainDb / 20);    // ~15.8489 for +24 dB
+  const gain = Math.min(maxGain, ceiling / peak);
+  const knee = ceiling * 0.9;
+  const headroom = Math.max(1e-6, ceiling - knee);
+
+  for (let i = 0; i < n; i++) {
+    const y = float32Samples[i] * gain;
+    const ay = Math.abs(y);
+    if (ay <= knee) {
+      out[i] = y;
+    } else {
+      const shaped = knee + headroom * Math.tanh((ay - knee) / headroom);
+      out[i] = y < 0 ? -shaped : shaped;
+    }
+  }
+  return out;
+}
+
+export function encodeWavBlob(float32Samples, sampleRate = TARGET_SR, { normalize = false } = {}) {
+  const src = normalize ? normalizePlaybackPcm(float32Samples) : float32Samples;
+  const numSamples = src.length;
   const buffer = new ArrayBuffer(44 + numSamples * 2);
   const view = new DataView(buffer);
 
@@ -49,7 +95,7 @@ export function encodeWavBlob(float32Samples, sampleRate = TARGET_SR) {
 
   let offset = 44;
   for (let i = 0; i < numSamples; i++) {
-    const s = Math.max(-1, Math.min(1, float32Samples[i]));
+    const s = Math.max(-1, Math.min(1, src[i]));
     view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
     offset += 2;
   }
@@ -93,6 +139,16 @@ export class SpeechRecorder {
     try {
       if (typeof navigator !== "undefined" && navigator.audioSession && "type" in navigator.audioSession) {
         navigator.audioSession.type = "play-and-record";
+      }
+    } catch {
+      // Feature-detected; safe to ignore when unsupported
+    }
+  }
+
+  _setAudioSessionPlayback() {
+    try {
+      if (typeof navigator !== "undefined" && navigator.audioSession && "type" in navigator.audioSession) {
+        navigator.audioSession.type = "playback";
       }
     } catch {
       // Feature-detected; safe to ignore when unsupported
@@ -413,6 +469,8 @@ export class SpeechRecorder {
       for (const t of this.stream.getTracks()) t.stop();
       this.stream = null;
     }
+    // Switch iOS audio session back to loudspeaker playback immediately after releasing mic tracks
+    this._setAudioSessionPlayback();
 
     // Merge captured PCM chunks
     let pcm = new Float32Array(this.totalPcmSamples);
@@ -487,10 +545,10 @@ export class SpeechRecorder {
  * Resamples raw Float32 PCM once to 16 kHz mono and encodes as 16-bit PCM WAV.
  * 60s mono 16 kHz 16-bit WAV = ~1.92 MB; 15s = ~480 KB.
  */
-export function encodePcm16kWav(samples, sampleRate = TARGET_SR) {
+export function encodePcm16kWav(samples, sampleRate = TARGET_SR, { normalize = true } = {}) {
   if (!samples || samples.length === 0) return null;
   const pcm16k = resampleTo16k(samples, sampleRate);
-  return encodeWavBlob(pcm16k, TARGET_SR);
+  return encodeWavBlob(pcm16k, TARGET_SR, { normalize });
 }
 
 /**
@@ -527,16 +585,25 @@ export class ClipPlayer {
     }
   }
 
+  // Synchronous playback-only gesture unlock (sets audioSession.type = "playback", never "play-and-record")
+  unlockFromGesture() {
+    this._setAudioSessionPlayback();
+    this._ensureCtxSync();
+  }
+
   _ensureCtxSync() {
-    let ctx = this.getAudioContext ? this.getAudioContext() : null;
+    // Prefer a dedicated playback AudioContext so iOS never stays pinned to the quiet earpiece play-and-record route
+    let ctx = this._ownCtx;
     if (!ctx || ctx.state === "closed") {
-      if (!this._ownCtx || this._ownCtx.state === "closed") {
-        const Ctx = typeof window !== "undefined" ? (window.AudioContext || window.webkitAudioContext) : null;
-        if (!Ctx) return null;
+      const Ctx = typeof window !== "undefined" ? (window.AudioContext || window.webkitAudioContext) : null;
+      if (Ctx) {
         this._ownCtx = new Ctx();
+        ctx = this._ownCtx;
+      } else {
+        ctx = this.getAudioContext ? this.getAudioContext() : null;
       }
-      ctx = this._ownCtx;
     }
+    if (!ctx || ctx.state === "closed") return null;
     if (ctx.state === "suspended" || ctx.state === "interrupted") {
       try {
         const p = ctx.resume();
@@ -610,7 +677,8 @@ export class ClipPlayer {
         this._fallbackAudio.onended = null;
         this._fallbackAudio.onerror = null;
         this._fallbackAudio.pause();
-        this._fallbackAudio.currentTime = 0;
+        this._fallbackAudio.removeAttribute("src");
+        this._fallbackAudio.load();
       } catch {}
     }
     const wasPlaying = this.playingKey;
@@ -792,6 +860,13 @@ export class ClipPlayer {
         this._fallbackAudio.playsInline = true;
       }
       const el = this._fallbackAudio;
+      el.pause();
+      el.removeAttribute("src");
+      el.load();
+      el.volume = 1.0;
+      el.muted = false;
+      el.playsInline = true;
+      el.setAttribute("playsinline", "");
       el.src = url;
       el.currentTime = 0;
       this.playingKey = playTag;
