@@ -14,7 +14,7 @@ import {
   COUNTDOWN_BEAT_MS,
   COUNTDOWN_SPEAK_MS,
   segmentPassageToPhrases
-} from "./drills.js?v=4.1.1";
+} from "./drills.js?v=4.2.0";
 import {
   analyzeAudio,
   analyzeTranscriptText,
@@ -22,8 +22,8 @@ import {
   AutoStopDetector,
   extractNormalizedContour,
   selectPhraseFix
-} from "./dsp.js?v=4.1.1";
-import { SpeechRecorder, encodeWavBlob, encodePcm16kWav, ClipPlayer, isSpeechRecognitionSupported } from "./recorder.js?v=4.1.1";
+} from "./dsp.js?v=4.2.0";
+import { SpeechRecorder, encodeWavBlob, encodePcm16kWav, ClipPlayer, isSpeechRecognitionSupported } from "./recorder.js?v=4.2.0";
 import {
   DEFAULT_PACK_ID,
   INTERVIEW_TRACKS,
@@ -33,8 +33,9 @@ import {
   loadManifest,
   loadPackById,
   buildPillLabel
-} from "./packs.js?v=4.1.1";
-import { store, loadPrefs, savePrefs, loadLastShownPassage, saveLastShownPassage, DEFAULT_PACER_WPM, PACER_WPM_OPTIONS } from "./storage.js?v=4.1.1";
+} from "./packs.js?v=4.2.0";
+import { store, loadPrefs, savePrefs, loadLastShownPassage, saveLastShownPassage, DEFAULT_PACER_WPM, PACER_WPM_OPTIONS } from "./storage.js?v=4.2.0";
+import { FADE_PROMPTS, FADE_MIN_DURATION_SEC, evaluateFadeRound, evaluateFadeSession } from "./prompts-fade.js?v=4.2.0";
 
 const $ = (id) => document.getElementById(id);
 const todayKey = () => new Date().toISOString().slice(0, 10);
@@ -83,8 +84,16 @@ const state = {
   autoStopTriggered: false,
   finishingAnnounced: false,
 
-  // v4.1 Phrase Echo + Lookahead state (strictly inside #panel-warmup)
-  warmupMode: "echo", // "echo" (default) | "full"
+  // v4.2 Warm-Up mode ("fade" default | "echo" | "full"), strictly inside #panel-warmup
+  warmupMode: "fade",
+  fade: {
+    promptIndex: 0,
+    round: 1, // 1 = 3-Beat Spine, 2 = 3 Anchors, 3 = Blank Cold Take
+    view: "ready", // "ready" | "recording" | "transition" | "unmeasurable" | "complete"
+    autoStop: false, // Tap-to-Stop default; optional 3.5s auto-stop (never 2.2s)
+    takes: [null, null, null], // [R1, R2, R3] -> { analysis, summary, wavBlob, clipKey }
+    playingCold: false
+  },
   echo: {
     phrases: [],
     index: 0,
@@ -213,6 +222,10 @@ const clipPlayer = new ClipPlayer({
 
 function stopActiveAudio() {
   stopEchoPlayback();
+  if (state.fade && state.fade.playingCold) {
+    state.fade.playingCold = false;
+    updateFadeColdPlayBtn();
+  }
   clipPlayer.stop();
   stopActiveNativeAudio();
 }
@@ -681,31 +694,49 @@ function updateCountdownTrack(id, progress) {
 
 function handleLiveFrame({ db, elapsedSec }) {
   if (!state.recording) return;
+  const isFade = state.activeSlot === "fade";
   const isEcho = state.activeSlot === "echo";
-  const isWarmup = state.activeSlot === "warmup" || isEcho;
+  const isWarmup = state.activeSlot === "warmup" || isEcho || isFade;
   const fillId = isWarmup ? "warmup-level-fill" : "drill-level-fill";
-  const statusEl = isEcho ? $("echo-dock-status") : isWarmup ? $("warmup-rec-status") : $("drill-status");
+  const statusEl = isFade
+    ? $("fade-dock-status")
+    : isEcho
+      ? $("echo-dock-status")
+      : isWarmup
+        ? $("warmup-rec-status")
+        : $("drill-status");
 
-  if (isEcho) {
+  if (isFade) {
+    updateFadeVoiceDot(db);
+  } else if (isEcho) {
     updateEchoVoiceDot(db);
     if (elapsedSec >= 18 && statusEl && !state.finishingAnnounced) {
       statusEl.textContent = "Long take · tap Stop when done";
     }
   }
 
-  if (state.autoStop && state.autoStopDetector && !state.autoStopTriggered) {
+  const autoStopActive = isFade ? state.fade.autoStop : state.autoStop;
+  if (autoStopActive && state.autoStopDetector && !state.autoStopTriggered) {
     const res = state.autoStopDetector.update({ db, nowSec: elapsedSec });
     if (res.state === "stopped") {
       state.autoStopTriggered = true;
       updateCountdownTrack(fillId, 1);
-      if (statusEl) statusEl.textContent = "Grading…";
+      if (statusEl) {
+        statusEl.classList.remove("is-finishing");
+        statusEl.textContent = isFade ? "Checking…" : "Grading…";
+      }
       finishRecording({ autoStopped: true });
       return;
     }
     if (res.state === "finishing") {
       updateCountdownTrack(fillId, res.progress);
       if (statusEl) {
-        statusEl.textContent = "Finishing in " + res.remainingSec.toFixed(1) + "s · keep talking";
+        if (isFade) {
+          statusEl.classList.add("is-finishing");
+          statusEl.textContent = "Finishing · keep talking";
+        } else {
+          statusEl.textContent = "Finishing in " + res.remainingSec.toFixed(1) + "s · keep talking";
+        }
       }
       if (!state.finishingAnnounced) {
         state.finishingAnnounced = true;
@@ -716,11 +747,14 @@ function handleLiveFrame({ db, elapsedSec }) {
     if (res.cancelled) {
       state.finishingAnnounced = false;
       if (statusEl) {
-        statusEl.textContent = isEcho
-          ? (state.autoStop ? "Auto-stop 1.8s" : "Tap Stop when done")
-          : isWarmup
-            ? "Recording · auto-stop 1.8s"
-            : (state.activeSlot === "take2" ? "Take 2" : "Take 1") + " · auto-stop 2.5s";
+        statusEl.classList.remove("is-finishing");
+        statusEl.textContent = isFade
+          ? "Tap Done to stop"
+          : isEcho
+            ? (state.autoStop ? "Auto-stop 1.8s" : "Tap Stop when done")
+            : isWarmup
+              ? "Recording · auto-stop 1.8s"
+              : (state.activeSlot === "take2" ? "Take 2" : "Take 1") + " · auto-stop 2.5s";
       }
     }
   }
@@ -735,9 +769,10 @@ async function handleRecordingInterrupted() {
 
 function handleLiveDead() {
   if (!state.recording) return;
+  const isFade = state.activeSlot === "fade";
   const isEcho = state.activeSlot === "echo";
   const isWarmup = state.activeSlot === "warmup";
-  const statusEl = isEcho ? $("echo-dock-status") : isWarmup ? $("warmup-rec-status") : $("drill-status");
+  const statusEl = isFade ? $("fade-dock-status") : isEcho ? $("echo-dock-status") : isWarmup ? $("warmup-rec-status") : $("drill-status");
   if (statusEl) {
     statusEl.textContent = "Recording · Tap Stop when done";
   }
@@ -750,9 +785,35 @@ function handleLiveDead() {
 function setWarmupView(view) {
   const panel = $("panel-warmup");
   const stage = $("warmup-stage");
+  const isFadeMode = state.warmupMode === "fade";
   const isEchoMode = state.warmupMode === "echo";
 
-  if (panel) panel.classList.toggle("is-echo-mode", isEchoMode);
+  if (panel) {
+    panel.classList.toggle("is-fade-mode", isFadeMode);
+    panel.classList.toggle("is-echo-mode", isEchoMode);
+  }
+
+  if (isFadeMode) {
+    state.warmupInVerdict = false;
+    $("warmup-chrome").classList.remove("hidden");
+    $("cue-key").classList.add("hidden");
+    $("passage-bar").classList.add("hidden");
+    $("benchmark-banner").classList.add("hidden");
+    $("warmup-reading-wrap").classList.add("hidden");
+    $("warmup-verdict").classList.add("hidden");
+    $("warmup-full-dock").classList.add("hidden");
+    $("warmup-echo-wrap").classList.add("hidden");
+    $("warmup-echo-dock").classList.add("hidden");
+    $("warmup-fade-wrap").classList.remove("hidden");
+    $("warmup-fade-dock").classList.remove("hidden");
+    const wCuesBtn = $("btn-warmup-cues-help");
+    if (wCuesBtn) wCuesBtn.classList.remove("hidden");
+    renderFadeView();
+    return;
+  }
+
+  $("warmup-fade-wrap").classList.add("hidden");
+  $("warmup-fade-dock").classList.add("hidden");
 
   if (isEchoMode) {
     state.warmupInVerdict = false;
@@ -842,10 +903,14 @@ function setDrillView(view) {
 
 function startTimerLoop(slot) {
   if (state.timerInterval) clearInterval(state.timerInterval);
-  const maxSec = slot === "echo" ? 25 : slot === "warmup" ? 120 : slot === "closeRedo" ? 15 : 180;
+  const maxSec = slot === "fade" ? 60 : slot === "echo" ? 25 : slot === "warmup" ? 120 : slot === "closeRedo" ? 15 : 180;
   state.timerInterval = setInterval(() => {
     const elapsed = (performance.now() - state.recStartMs) / 1000;
-    if (slot === "echo") {
+    if (slot === "fade") {
+      const tStr = formatTime(elapsed);
+      if ($("fade-rec-timer")) $("fade-rec-timer").textContent = tStr;
+      if ($("fade-dock-timer")) $("fade-dock-timer").textContent = tStr;
+    } else if (slot === "echo") {
       $("echo-dock-timer").textContent = formatTime(elapsed);
       if (elapsed >= 18) {
         $("echo-dock-status").textContent = "Long take · tap Stop when done";
@@ -976,7 +1041,20 @@ function markRecordingStarted(slot) {
   state.autoStopTriggered = false;
   state.finishingAnnounced = false;
 
-  if (slot === "echo") {
+  if (slot === "fade") {
+    state.autoStopDetector = new AutoStopDetector({
+      mode: "fade",
+      silenceTriggerSec: 3.5,
+      countdownStartSec: 2.0,
+      hardCapSec: 60
+    });
+    state.fade.view = "recording";
+    setWarmupModeToggleDisabled(true);
+    renderFadeView();
+    if ($("fade-rec-timer")) $("fade-rec-timer").textContent = "0:00";
+    if ($("fade-dock-timer")) $("fade-dock-timer").textContent = "0:00";
+    announce("Recording round " + state.fade.round + " of 3");
+  } else if (slot === "echo") {
     state.autoStopDetector = new AutoStopDetector({
       mode: "warmup",
       expectedReadSec: 4.0,
@@ -1093,12 +1171,17 @@ async function finishRecording({ interruptedNotice = false, autoStopped = false 
   updateLevelMeter("warmup-level-fill", -96);
   updateLevelMeter("drill-level-fill", -96);
   updateEchoVoiceDot(-96);
+  updateFadeVoiceDot(-96);
   setWarmupModeToggleDisabled(false);
 
   if (state.timerOnlyMode) {
     const dur = Number(((performance.now() - state.recStartMs) / 1000).toFixed(1));
     updateCtaButtons();
-    if (slot === "echo") {
+    if (slot === "fade") {
+      state.fade.view = "ready";
+      renderFadeView();
+      showBanner("info", "Timer-only take (" + dur + "s) — no audio to measure.");
+    } else if (slot === "echo") {
       state.echo.view = "ready";
       renderEchoView();
       showBanner("info", "Timer-only take (" + dur + "s) — no audio to grade.");
@@ -1126,6 +1209,10 @@ async function finishRecording({ interruptedNotice = false, autoStopped = false 
 }
 
 async function processCapturedAudio(slot, capture, { interruptedNotice = false, autoStopped = false } = {}) {
+  if (slot === "fade") {
+    await processFadeCapture(capture, { interruptedNotice, autoStopped });
+    return;
+  }
   if (slot === "echo") {
     await processEchoCapture(capture, { interruptedNotice, autoStopped });
     return;
@@ -2619,20 +2706,30 @@ const WARMUP_MODE_KEY = "sc_warmup_mode";
 function loadWarmupMode() {
   try {
     const v = localStorage.getItem(WARMUP_MODE_KEY);
-    return v === "full" ? "full" : "echo";
+    return v === "echo" || v === "full" || v === "fade" ? v : "fade";
   } catch {
-    return "echo";
+    return "fade";
   }
 }
 
 function saveWarmupMode(mode) {
+  const next = mode === "echo" || mode === "full" ? mode : "fade";
   try {
-    localStorage.setItem(WARMUP_MODE_KEY, mode === "full" ? "full" : "echo");
+    localStorage.setItem(WARMUP_MODE_KEY, next);
   } catch {}
 }
 
+function syncWarmupModeButtons(mode) {
+  const fadeBtn = $("btn-warmup-mode-fade");
+  const echoBtn = $("btn-warmup-mode-echo");
+  const fullBtn = $("btn-warmup-mode-full");
+  if (fadeBtn) fadeBtn.setAttribute("aria-pressed", mode === "fade" ? "true" : "false");
+  if (echoBtn) echoBtn.setAttribute("aria-pressed", mode === "echo" ? "true" : "false");
+  if (fullBtn) fullBtn.setAttribute("aria-pressed", mode === "full" ? "true" : "false");
+}
+
 function setWarmupModeToggleDisabled(disabled) {
-  [$("btn-warmup-mode-echo"), $("btn-warmup-mode-full")].forEach((b) => {
+  [$("btn-warmup-mode-fade"), $("btn-warmup-mode-echo"), $("btn-warmup-mode-full")].forEach((b) => {
     if (!b) return;
     b.disabled = Boolean(disabled);
     b.setAttribute("aria-disabled", disabled ? "true" : "false");
@@ -2640,18 +2737,26 @@ function setWarmupModeToggleDisabled(disabled) {
 }
 
 function setWarmupMode(mode) {
-  const next = mode === "full" ? "full" : "echo";
+  const next = mode === "echo" || mode === "full" ? mode : "fade";
   if (state.recording) return;
-  stopEchoPlayback();
   stopActiveAudio();
+  clearBanner();
   state.warmupMode = next;
   saveWarmupMode(next);
-  const echoBtn = $("btn-warmup-mode-echo");
-  const fullBtn = $("btn-warmup-mode-full");
-  if (echoBtn) echoBtn.setAttribute("aria-pressed", next === "echo" ? "true" : "false");
-  if (fullBtn) fullBtn.setAttribute("aria-pressed", next === "full" ? "true" : "false");
-  if (next === "echo") {
-    if (!state.echo.phrases.length) initEchoForCurrentPassage();
+  syncWarmupModeButtons(next);
+  if (next === "fade") {
+    setWarmupView("ready");
+  } else if (next === "echo") {
+    const echoSeen = (() => {
+      try { return localStorage.getItem(ECHO_SEEN_KEY) === "1"; } catch { return false; }
+    })();
+    if (!echoSeen && (!state.currentPassage || state.currentPassage.id !== WARMUP_PASSAGES[0].id)) {
+      state.currentPassage = WARMUP_PASSAGES[0];
+      renderWarmupPassage();
+      initEchoForCurrentPassage();
+    } else if (!state.echo.phrases.length) {
+      initEchoForCurrentPassage();
+    }
     setWarmupView("ready");
   } else {
     renderWarmupPassage();
@@ -3256,6 +3361,345 @@ function renderEchoView() {
   }
 }
 
+
+// ==========================================================================
+// Speech Coach v4.2 — Fading Scaffold Engine (Scoped strictly to #panel-warmup)
+// ==========================================================================
+function getCurrentFadePrompt() {
+  return FADE_PROMPTS[state.fade.promptIndex % FADE_PROMPTS.length] || FADE_PROMPTS[0];
+}
+
+function updateFadeVoiceDot(db) {
+  const dot = $("fade-voice-dot");
+  if (!dot) return;
+  if (prefersReducedMotion()) {
+    dot.style.transform = "";
+    return;
+  }
+  const norm = db <= -62 ? 0 : Math.max(0, Math.min(1, (db + 58) / 36));
+  const scale = 1 + norm * 0.35;
+  dot.style.transform = "scale(" + scale.toFixed(2) + ")";
+}
+
+function renderFadeDotsHtml(activeRound, completedCount) {
+  let html = "";
+  for (let r = 1; r <= 3; r++) {
+    if (r <= completedCount && r !== activeRound) {
+      html += '<span class="fade-dot is-done">✓</span>';
+    } else if (r === activeRound) {
+      html += '<span class="fade-dot is-current"></span>';
+    } else {
+      html += '<span class="fade-dot"></span>';
+    }
+  }
+  return html;
+}
+
+function buildFadeScaffoldHtml(prompt, round) {
+  if (round === 1) {
+    const items = prompt.spine.map((b, i) =>
+      '<li class="fade-spine-item">' +
+        '<span class="fade-spine-num">' + (i + 1) + '</span>' +
+        '<span class="fade-spine-tag">' + escapeHtml(b.label) + '</span>' +
+        '<span class="fade-spine-text">' + escapeHtml(b.text) + '</span>' +
+      '</li>'
+    ).join("");
+    return '<ul class="fade-spine-list">' + items + '</ul>';
+  }
+  if (round === 2) {
+    const words = prompt.anchors.map((w, i) =>
+      '<span class="fade-anchor-word">' + escapeHtml(w) + '</span>' +
+      (i < prompt.anchors.length - 1 ? '<span class="fade-anchor-dot" aria-hidden="true">·</span>' : '')
+    ).join("");
+    return '<div class="fade-anchors-row">' + words + '</div>';
+  }
+  return '<div class="fade-blank-surface"><p id="fade-r3-blank-cue" class="fade-blank-cue">No notes. Answer as if the board just asked.</p></div>';
+}
+
+function updateFadeColdPlayBtn() {
+  const btn = $("btn-fade-hear-cold");
+  if (!btn) return;
+  const r3Take = state.fade.takes[2];
+  const hasAudio = Boolean(r3Take && r3Take.wavBlob);
+  btn.disabled = !hasAudio;
+  btn.classList.toggle("hidden", !hasAudio);
+  if (state.fade.playingCold) {
+    btn.textContent = "■ Stop Audio";
+    btn.setAttribute("aria-pressed", "true");
+  } else {
+    btn.textContent = "▶ Hear Cold Take";
+    btn.setAttribute("aria-pressed", "false");
+  }
+}
+
+function renderFadeView() {
+  const prompt = getCurrentFadePrompt();
+  const round = state.fade.round;
+  const view = state.fade.view;
+  const completedCount = state.fade.takes.filter(Boolean).length;
+
+  const sReady = $("fade-state-ready");
+  const sRec = $("fade-state-recording");
+  const sTrans = $("fade-state-transition");
+  const sUnmeas = $("fade-state-unmeasurable");
+  const sComplete = $("fade-state-complete");
+
+  if (sReady) sReady.classList.toggle("hidden", view !== "ready");
+  if (sRec) sRec.classList.toggle("hidden", view !== "recording");
+  if (sTrans) sTrans.classList.toggle("hidden", view !== "transition");
+  if (sUnmeas) sUnmeas.classList.toggle("hidden", view !== "unmeasurable");
+  if (sComplete) sComplete.classList.toggle("hidden", view !== "complete");
+
+  const statusRow = $("fade-dock-status-row");
+  const dockStatus = $("fade-dock-status");
+  const autoStopBtn = $("btn-fade-autostop");
+  const dockTimer = $("fade-dock-timer");
+  const ctaSingle = $("fade-cta-single");
+  const ctaStop = $("fade-cta-stop");
+  const ctaTrans = $("fade-cta-trans");
+  const ctaComplete = $("fade-cta-complete");
+
+  if (statusRow) statusRow.classList.toggle("is-recording", view === "recording");
+  if (dockStatus) dockStatus.classList.remove("is-finishing");
+  if (autoStopBtn) {
+    autoStopBtn.classList.toggle("hidden", view !== "recording");
+    autoStopBtn.setAttribute("aria-pressed", state.fade.autoStop ? "true" : "false");
+  }
+
+  if (ctaSingle) ctaSingle.classList.toggle("hidden", !(view === "ready" || view === "unmeasurable"));
+  if (ctaStop) ctaStop.classList.toggle("hidden", view !== "recording");
+  if (ctaTrans) ctaTrans.classList.toggle("hidden", view !== "transition");
+  if (ctaComplete) ctaComplete.classList.toggle("hidden", view !== "complete");
+
+  const kickerLabels = {
+    1: "Round 1 of 3 · 3-Beat Spine",
+    2: "Round 2 of 3 · 3 Anchors",
+    3: "Round 3 of 3 · Blank Cold Take"
+  };
+  const helperLabels = {
+    1: "Speak in your own words. Pauses up to 3s are fine.",
+    2: "Hit the 3 anchors in order. Let the sentences form live.",
+    3: "Hold your pace and step down on your final word."
+  };
+  const primaryLabels = {
+    1: "Start Round 1",
+    2: "Start Round 2",
+    3: "Start Cold Take"
+  };
+
+  if (view === "ready") {
+    if ($("fade-dots-ready")) $("fade-dots-ready").innerHTML = renderFadeDotsHtml(round, round - 1);
+    if ($("fade-round-kicker")) $("fade-round-kicker").textContent = kickerLabels[round];
+    if ($("btn-fade-new-prompt")) $("btn-fade-new-prompt").classList.toggle("hidden", round !== 1);
+    if ($("fade-ready-question")) $("fade-ready-question").textContent = "\u201c" + prompt.question + "\u201d";
+    if ($("fade-ready-scaffold")) $("fade-ready-scaffold").innerHTML = buildFadeScaffoldHtml(prompt, round);
+    if ($("fade-ready-helper")) $("fade-ready-helper").textContent = helperLabels[round];
+    if ($("btn-fade-primary")) $("btn-fade-primary").textContent = primaryLabels[round];
+    if (dockStatus) dockStatus.textContent = "Round " + round + " of 3 · Tap Done when finished";
+    if (dockTimer) dockTimer.textContent = "0:00";
+  } else if (view === "recording") {
+    if ($("fade-listen-label")) $("fade-listen-label").textContent = "Listening · Round " + round + " of 3";
+    if ($("fade-rec-question")) $("fade-rec-question").textContent = "\u201c" + prompt.question + "\u201d";
+    if ($("fade-rec-scaffold")) $("fade-rec-scaffold").innerHTML = buildFadeScaffoldHtml(prompt, round);
+    if (dockStatus) dockStatus.textContent = "Tap Done to stop";
+  } else if (view === "transition") {
+    const take = state.fade.takes[round - 1];
+    const sum = take ? take.summary : null;
+    if ($("fade-dots-trans")) $("fade-dots-trans").innerHTML = renderFadeDotsHtml(round + 1, round);
+    if ($("fade-trans-kicker")) $("fade-trans-kicker").textContent = "Round " + round + " Captured";
+
+    const badge = $("fade-trans-badge");
+    const isSteady = Boolean(sum && sum.steady);
+    if (badge) {
+      badge.textContent = isSteady ? "✓ Steady closes" : "△ Closes drifted up";
+      badge.className = "fade-badge " + (isSteady ? "fade-badge-ok" : "fade-badge-warn");
+    }
+    if ($("fade-trans-title")) {
+      $("fade-trans-title").textContent = isSteady
+        ? "Round " + round + " landed cleanly."
+        : "Round " + round + " captured.";
+    }
+    if ($("fade-trans-body") && sum) {
+      const pausePart = sum.composedPauses > 0
+        ? " · " + sum.composedPauses + " composed " + (sum.composedPauses === 1 ? "pause" : "pauses") + " held."
+        : ".";
+      if (isSteady) {
+        const goodCount = sum.measuredClauses - (sum.risingEndings || 0);
+        $("fade-trans-body").textContent =
+          goodCount + " of " + sum.measuredClauses + " closes stepped down" + pausePart;
+      } else {
+        const rCnt = sum.risingEndings || 0;
+        $("fade-trans-body").textContent =
+          rCnt > 0
+            ? rCnt + " " + (rCnt === 1 ? "ending" : "endings") + " rose — drop your last word on the next round" + pausePart
+            : "Closes dipped slightly — hold steady through your final word" + pausePart;
+      }
+    }
+    if ($("fade-trans-next")) {
+      $("fade-trans-next").textContent = round === 1
+        ? "Up next: 3 single-word anchors only."
+        : "Up next: blank card — pure cold take.";
+    }
+    if ($("btn-fade-trans-retry")) $("btn-fade-trans-retry").textContent = "Retry Round " + round;
+    if ($("btn-fade-trans-next")) {
+      $("btn-fade-trans-next").textContent = round === 1 ? "Fade to 3 Anchors →" : "Go Cold →";
+    }
+    const durSec = sum ? sum.durationSec : 0;
+    if (dockStatus) dockStatus.textContent = "Round " + round + " of 3 complete";
+    if (dockTimer) dockTimer.textContent = formatTime(durSec);
+  } else if (view === "unmeasurable") {
+    if ($("fade-dots-unmeas")) $("fade-dots-unmeas").innerHTML = renderFadeDotsHtml(round, round - 1);
+    if ($("fade-unmeas-kicker")) $("fade-unmeas-kicker").textContent = "Round " + round + " · Retry Needed";
+    if ($("btn-fade-primary")) $("btn-fade-primary").textContent = "Retry Round " + round;
+    if (dockStatus) dockStatus.textContent = "Round " + round + " of 3 · Unmeasurable";
+    if (dockTimer) dockTimer.textContent = "0:00";
+  } else if (view === "complete") {
+    const r1 = state.fade.takes[0] ? state.fade.takes[0].summary : null;
+    const r2 = state.fade.takes[1] ? state.fade.takes[1].summary : null;
+    const r3 = state.fade.takes[2] ? state.fade.takes[2].summary : null;
+    const verdict = evaluateFadeSession(r1, r2, r3);
+
+    const badge = $("fade-verdict-badge");
+    if (badge) {
+      badge.textContent = verdict.badgeText;
+      badge.className = "fade-badge " + (
+        verdict.badgeTone === "ok"
+          ? "fade-badge-ok"
+          : verdict.badgeTone === "warn"
+            ? "fade-badge-warn"
+            : "fade-badge-neutral"
+      );
+    }
+
+    const rowDefs = [
+      { label: "1 · Spine", sum: r1, isCold: false },
+      { label: "2 · Anchors", sum: r2, isCold: false },
+      { label: "3 · Cold", sum: r3, isCold: true }
+    ];
+    const rowsEl = $("fade-delta-rows");
+    if (rowsEl) {
+      rowsEl.innerHTML = rowDefs.map(({ label, sum, isCold }) => {
+        const ratioCell = sum && sum.measurable && sum.downwardCloseRatio !== null
+          ? sum.downwardCloseRatio.toFixed(2) + '<span class="fade-delta-sub">(' + sum.measuredClauses + '/' + sum.clauseCount + ')</span>'
+          : "—";
+        const risingCell = sum && sum.measurable && sum.risingEndings !== null ? String(sum.risingEndings) : "—";
+        const wpmCell = sum && sum.measurable && sum.activeWpm ? String(sum.activeWpm) : "—";
+        return '<div class="fade-delta-row' + (isCold ? ' is-cold' : '') + '" role="row">' +
+          '<span class="fade-delta-round" role="cell">' + label + '</span>' +
+          '<span role="cell">' + ratioCell + '</span>' +
+          '<span role="cell">' + risingCell + '</span>' +
+          '<span role="cell">' + wpmCell + '</span>' +
+        '</div>';
+      }).join("");
+    }
+
+    if ($("fade-takeaway")) $("fade-takeaway").textContent = verdict.takeaway;
+    updateFadeColdPlayBtn();
+
+    const pausesR3 = r3 ? (r3.composedPauses || 0) : 0;
+    if (dockStatus) {
+      dockStatus.textContent = pausesR3 > 0
+        ? "Cold take · " + pausesR3 + " composed " + (pausesR3 === 1 ? "pause" : "pauses") + " held (≥0.8s)"
+        : "Cold take complete";
+    }
+    if (dockTimer) dockTimer.textContent = r3 ? formatTime(r3.durationSec || 0) : "0:00";
+  }
+
+  const stage = $("warmup-stage");
+  if (stage) stage.scrollTop = 0;
+}
+
+async function processFadeCapture(capture) {
+  const sr = capture.sampleRate || 16000;
+  const pcm = capture.samples || new Float32Array(0);
+  const durationSec = capture.durationSec != null ? capture.durationSec : pcm.length / sr;
+  const analysis = analyzeAudio(pcm, sr);
+  const summary = evaluateFadeRound(analysis, durationSec);
+  const wavBlob = capture.blob || (pcm.length ? encodeWavBlob(pcm, sr) : null);
+  const round = state.fade.round;
+  const clipKey = "fade-p" + state.fade.promptIndex + "-r" + round + "-" + Date.now();
+
+  if (!summary.measurable) {
+    state.fade.takes[round - 1] = null;
+    state.fade.view = "unmeasurable";
+    renderFadeView();
+    announce("Not enough clean voice to measure closes. Try again.");
+    return;
+  }
+
+  state.fade.takes[round - 1] = { analysis, summary, wavBlob, clipKey };
+  if (round < 3) {
+    state.fade.view = "transition";
+    renderFadeView();
+    announce("Round " + round + " captured.");
+  } else {
+    state.fade.view = "complete";
+    state.dailyProgress.warmupDone = true;
+    await store.saveDailyProgress(todayKey(), state.dailyProgress).catch(() => {});
+    updateStepCheckmarks();
+    renderFadeView();
+    announce("Fade complete. Cold take measured.");
+  }
+}
+
+async function playFadeColdTake() {
+  const r3Take = state.fade.takes[2];
+  if (!r3Take || !r3Take.wavBlob) return false;
+  if (state.fade.playingCold) {
+    stopActiveAudio();
+    return false;
+  }
+  stopActiveAudio();
+  recorder.unlockFromGesture();
+  state.fade.playingCold = true;
+  updateFadeColdPlayBtn();
+  const ok = await clipPlayer.playRange({
+    key: r3Take.clipKey,
+    wavBlob: r3Take.wavBlob,
+    startSec: 0,
+    endSec: null,
+    playTag: "fade-cold",
+    onEnded: () => {
+      if (state.fade.playingCold) {
+        state.fade.playingCold = false;
+        updateFadeColdPlayBtn();
+      }
+    }
+  });
+  if (!ok) {
+    state.fade.playingCold = false;
+    updateFadeColdPlayBtn();
+  }
+  return ok;
+}
+
+function advanceFadeRound() {
+  stopActiveAudio();
+  if (state.fade.round < 3) {
+    state.fade.round += 1;
+    state.fade.view = "ready";
+    renderFadeView();
+  }
+}
+
+function retryFadeRound(targetRound) {
+  stopActiveAudio();
+  const r = targetRound || state.fade.round;
+  state.fade.round = r;
+  state.fade.takes[r - 1] = null;
+  state.fade.view = "ready";
+  renderFadeView();
+}
+
+function loadNextFadePrompt() {
+  stopActiveAudio();
+  state.fade.promptIndex = (state.fade.promptIndex + 1) % FADE_PROMPTS.length;
+  state.fade.round = 1;
+  state.fade.takes = [null, null, null];
+  state.fade.view = "ready";
+  renderFadeView();
+}
+
 function bindEvents() {
   document.querySelectorAll(".mode-tab").forEach((tab) => {
     tab.addEventListener("click", () => setMode(tab.getAttribute("data-mode")));
@@ -3298,6 +3742,37 @@ function bindEvents() {
   $("btn-shuffle").addEventListener("click", () => shufflePassage());
 
   // v4.1 Phrase Echo Mode Toggle & Controls
+  $("btn-warmup-mode-fade").addEventListener("click", () => setWarmupMode("fade"));
+  $("btn-fade-new-prompt").addEventListener("click", () => loadNextFadePrompt());
+  $("btn-fade-primary").addEventListener("click", () => {
+    if (state.fade.view === "unmeasurable") {
+      retryFadeRound(state.fade.round);
+      return;
+    }
+    beginRecording("fade");
+  });
+  $("btn-fade-stop").addEventListener("click", () => {
+    if (state.recording && state.activeSlot === "fade") finishRecording();
+  });
+  $("btn-fade-autostop").addEventListener("click", () => {
+    state.fade.autoStop = !state.fade.autoStop;
+    const btn = $("btn-fade-autostop");
+    if (btn) btn.setAttribute("aria-pressed", state.fade.autoStop ? "true" : "false");
+    if (state.recording && state.activeSlot === "fade" && state.autoStopDetector) {
+      state.autoStopDetector.reset();
+      state.finishingAnnounced = false;
+      const st = $("fade-dock-status");
+      if (st) {
+        st.classList.remove("is-finishing");
+        st.textContent = "Tap Done to stop";
+      }
+    }
+  });
+  $("btn-fade-trans-retry").addEventListener("click", () => retryFadeRound(state.fade.round));
+  $("btn-fade-trans-next").addEventListener("click", () => advanceFadeRound());
+  $("btn-fade-hear-cold").addEventListener("click", () => playFadeColdTake());
+  $("btn-fade-retry-cold").addEventListener("click", () => retryFadeRound(3));
+  $("btn-fade-new-final").addEventListener("click", () => loadNextFadePrompt());
   $("btn-warmup-mode-echo").addEventListener("click", () => setWarmupMode("echo"));
   $("btn-warmup-mode-full").addEventListener("click", () => setWarmupMode("full"));
   $("btn-echo-new").addEventListener("click", () => { markEchoSeen(); shufflePassage(); });
@@ -3722,6 +4197,19 @@ window.__speechCoachTest = {
     setWarmupView("ready");
     return true;
   },
+  getFadeState() {
+    return {
+      warmupMode: state.warmupMode,
+      promptId: getCurrentFadePrompt().id,
+      promptIndex: state.fade.promptIndex,
+      round: state.fade.round,
+      view: state.fade.view,
+      autoStop: state.fade.autoStop,
+      playingCold: state.fade.playingCold,
+      takesCompleted: state.fade.takes.filter(Boolean).length,
+      summaries: state.fade.takes.map((t) => (t ? t.summary : null))
+    };
+  },
   getEchoState() {
     return {
       warmupMode: state.warmupMode,
@@ -3814,12 +4302,9 @@ async function init() {
   state.benchmarkHistory = await store.getBenchmarkHistory();
   state.dailyProgress = await store.getDailyProgress(todayKey());
 
-  // v4.1: load persisted Warm-Up mode ("echo" default | "full")
+  // v4.2: load persisted Warm-Up mode ("fade" default | "echo" | "full")
   state.warmupMode = loadWarmupMode();
-  const echoModeBtn = $("btn-warmup-mode-echo");
-  const fullModeBtn = $("btn-warmup-mode-full");
-  if (echoModeBtn) echoModeBtn.setAttribute("aria-pressed", state.warmupMode === "echo" ? "true" : "false");
-  if (fullModeBtn) fullModeBtn.setAttribute("aria-pressed", state.warmupMode === "full" ? "true" : "false");
+  syncWarmupModeButtons(state.warmupMode);
 
   // v3.1: every page load = Fresh Randomized Warm-Up (never the passage last shown, 14-day cooldown).
   // First-time Phrase Echo load starts on flagship wp-01 ("Portfolio Cut") with bundled offline .m4a clips.

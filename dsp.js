@@ -2,9 +2,9 @@
 // Works identically in browser and Node.js for deterministic 36-case evals.
 // Ratified P4/U4: end-of-sentence energy drop compares final 15–20% voiced energy against clause MEDIAN ("vs median").
 
-import { FILLER_PATTERNS, DATED_PHRASE_PATTERNS, countWords } from "./drills.js?v=4.1.1";
+import { FILLER_PATTERNS, DATED_PHRASE_PATTERNS, countWords } from "./drills.js?v=4.2.0";
 
-export const DSP_VERSION = "4.0.0";
+export const DSP_VERSION = "4.2.0";
 export const TARGET_SR = 16000;
 
 export function resampleTo16k(samples, sampleRate) {
@@ -214,21 +214,56 @@ export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
   const baselineDb = prelimVoiced.length ? median(prelimVoiced) : p90Db;
   const snrDb = baselineDb - noiseFloorDb;
 
-  // Adaptive speech threshold with 30ms hysteresis (3 frames)
+  // Adaptive speech threshold with 30ms hysteresis (3 frames) + local rolling floor
+  // for rising ambient/HVAC noise during deliberate pauses (v4.2 unscripted fix).
   const speechThreshDb = Math.max(noiseFloorDb + 6, baselineDb - 25, -55);
   const releaseThreshDb = speechThreshDb - 2.5;
+
+  // Compute local rolling floor at 10-frame (100ms) granularity over +-4.0s window.
+  // Only raises above global noiseFloorDb when local quiet frames are stationary (p20 - p05 <= 5 dB)
+  // and safely below speech (capped at baselineDb - 12 dB), so clean/continuous speech is untouched.
+  const floorStride = 50; // 0.5s granularity (<2ms for 60s clip)
+  const floorRadius = 400; // +-4.0s
+  const floorSteps = Math.ceil(numFrames / floorStride);
+  const localFloorSteps = new Float32Array(floorSteps);
+  const floorCapDb = baselineDb - 12;
+  for (let s = 0; s < floorSteps; s++) {
+    const center = s * floorStride;
+    const lo = Math.max(0, center - floorRadius);
+    const hi = Math.min(numFrames - 1, center + floorRadius);
+    const win = [];
+    for (let k = lo; k <= hi; k += 8) {
+      if (frameDb[k] > -90) win.push(frameDb[k]);
+    }
+    let lf = noiseFloorDb;
+    if (win.length >= 16) {
+      win.sort((a, b) => a - b);
+      const p05 = percentile(win, 0.05);
+      const p15 = percentile(win, 0.15);
+      const p20 = percentile(win, 0.20);
+      // Engage only when ambient noise genuinely rises >= +4 dB above global floor and is stationary
+      if (p20 - p05 <= 5.0 && p15 >= noiseFloorDb + 4.0) {
+        lf = Math.max(noiseFloorDb, Math.min(p15, floorCapDb));
+      }
+    }
+    localFloorSteps[s] = lf;
+  }
+
   const voiced = new Uint8Array(numFrames);
   let active = false;
   let silentStreak = 0;
   for (let f = 0; f < numFrames; f++) {
+    const localFloor = localFloorSteps[Math.min(floorSteps - 1, (f / floorStride) | 0)];
+    const frameOnsetDb = Math.max(speechThreshDb, localFloor + 6.0);
+    const frameReleaseDb = Math.max(releaseThreshDb, localFloor + 3.0);
     if (!active) {
-      if (frameDb[f] >= speechThreshDb) {
+      if (frameDb[f] >= frameOnsetDb) {
         active = true;
         silentStreak = 0;
         voiced[f] = 1;
       }
     } else {
-      if (frameDb[f] >= releaseThreshDb) {
+      if (frameDb[f] >= frameReleaseDb) {
         silentStreak = 0;
         voiced[f] = 1;
       } else {
@@ -382,6 +417,11 @@ export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
 
   const syllablesPerMin = activeSpanSec > 0 ? (nucleiCount / activeSpanSec) * 60 : 0;
   const estimatedWpm = activeSpanSec > 0 ? Math.round(syllablesPerMin / 1.45) : 0;
+  // v4.2 unscripted fix: active speaking-time WPM excludes deliberate thinking pauses >= 0.8s
+  const sumPausesGe08Sec = intentionalPauses.reduce((acc, p) => acc + p.durationSec, 0);
+  const activeSpeakSec = activeSpanSec > 0 ? Math.max(0.5, activeSpanSec - sumPausesGe08Sec) : 0;
+  const activeSyllablesPerMin = activeSpeakSec > 0 ? (nucleiCount / activeSpeakSec) * 60 : 0;
+  const activeWpm = activeSpeakSec > 0 ? Math.round(activeSyllablesPerMin / 1.45) : 0;
 
   // Script WPM (if read-aloud completed) & Transcript WPM (if opt-in transcript present)
   const scriptWordCount = options.scriptWordCount || 0;
@@ -446,6 +486,8 @@ export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
   }
 
   let validClauseCount = 0;
+  let measuredClauses = 0;
+  let measuredGoodCloses = 0;
   let risingEndings = 0;
   let fallingEndings = 0;
   let trailingOffCount = 0;
@@ -543,6 +585,7 @@ export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
 
     if (xs.length >= 6) {
       slopeMeasured = true;
+      measuredClauses++;
       const slope = linearSlope(xs, ys);
       endSlopeSt = Number(slope.toFixed(2));
       clauseEndSlopes.push(slope);
@@ -552,6 +595,9 @@ export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
       } else if (slope <= -2.0) {
         fallingEndings++;
         isFalling = true;
+      }
+      if (!isUptalk && !isTrailOff) {
+        measuredGoodCloses++;
       }
     }
 
@@ -757,12 +803,14 @@ export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
     durationSec: Number(durationSec.toFixed(2)),
     voicedSec: Number(voicedSec.toFixed(2)),
     activeSpanSec: Number(activeSpanSec.toFixed(2)),
+    activeSpeakSec: Number(activeSpeakSec.toFixed(2)),
     baselineDb: Number(baselineDb.toFixed(1)),
     noiseFloorDb: Number(noiseFloorDb.toFixed(1)),
     snrDb: Number(snrDb.toFixed(1)),
     clipRatio: Number(clipRatio.toFixed(4)),
     nucleiCount,
     estimatedWpm,
+    activeWpm,
     scriptWpm,
     transcriptWpm,
     displayWpm: reliable ? displayWpm : null,
@@ -779,6 +827,11 @@ export function analyzeAudio(rawSamples, sampleRate = TARGET_SR, options = {}) {
     pitchSpreadSt: Number(pitchSpreadSt.toFixed(2)),
     monotone,
     clauseCount: validClauseCount,
+    measuredClauses,
+    measuredGoodCloses,
+    downwardCloseRatio: reliable && measuredClauses > 0
+      ? Number((measuredGoodCloses / measuredClauses).toFixed(2))
+      : null,
     risingEndings,
     fallingEndings,
     uptalkCue,
@@ -1124,12 +1177,12 @@ export class AutoStopDetector {
     maxRiseDbPerSec = 3.0
   } = {}) {
     this.mode = mode;
-    this.silenceTriggerSec = silenceTriggerSec ?? (mode === "warmup" ? 1.8 : 2.5);
-    this.countdownStartSec = countdownStartSec ?? (mode === "warmup" ? 0.7 : 0.8);
+    this.silenceTriggerSec = silenceTriggerSec ?? (mode === "fade" ? 3.5 : mode === "warmup" ? 1.8 : 2.5);
+    this.countdownStartSec = countdownStartSec ?? (mode === "fade" ? 2.0 : mode === "warmup" ? 0.7 : 0.8);
     this.minSpeechSec = minSpeechSec;
     this.minElapsedSec = mode === "warmup" ? Math.max(minSpeechSec, expectedReadSec * minReadFraction) : minSpeechSec;
     this.cancelVoiceSec = cancelVoiceSec;
-    this.hardCapSec = hardCapSec ?? (mode === "warmup" ? 120 : 180);
+    this.hardCapSec = hardCapSec ?? (mode === "fade" ? 60 : mode === "warmup" ? 120 : 180);
     this.floorWindowSec = floorWindowSec;
     this.maxRiseDbPerSec = maxRiseDbPerSec;
 

@@ -2435,9 +2435,9 @@ audio {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 14px;
+  padding: 5px 0;
   background: var(--sc-bg-surface);
-  border-bottom: 1px solid var(--sc-border-subtle);
+  border-bottom: 0;
   min-height: 54px;
   box-sizing: border-box;
 }
@@ -2462,7 +2462,8 @@ audio {
   line-height: 1;
   min-height: 44px;
   min-width: 96px;
-  padding: 0 12px;
+  min-width: 72px;
+  padding: 0 10px;
   border-radius: 6px;
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease;
@@ -3024,5 +3025,494 @@ audio {
   }
   .echo-voice-dot {
     transform: scale(1) !important;
+  }
+}
+
+
+/* ==========================================================================
+ * Speech Coach v4.2 — Fading Scaffold (Scoped strictly inside #panel-warmup)
+ * 100% reuse of tokens.css — zero hardcoded hex colors, zero muted-slate control borders.
+ * ========================================================================== */
+
+#btn-warmup-mode-echo {
+  min-width: 76px;
+}
+
+.fade-wrap {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+.fade-state {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.fade-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+}
+
+.fade-meta-compact {
+  min-height: 28px;
+}
+
+.fade-progress-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.fade-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.fade-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--sc-radius-pill);
+  background: var(--sc-border-subtle);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.fade-dot.is-current {
+  background: var(--sc-accent);
+}
+
+.fade-dot.is-done {
+  width: auto;
+  height: auto;
+  background: transparent;
+  color: var(--sc-ok);
+}
+
+.fade-round-kicker {
+  font-family: var(--sc-font-display);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--sc-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fade-new-btn {
+  appearance: none;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: var(--sc-radius-sm);
+  border: 1.5px solid var(--sc-text-secondary);
+  background: var(--sc-bg-surface);
+  color: var(--sc-text-primary);
+  font-family: var(--sc-font-display);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.fade-new-btn:focus-visible,
+.fade-autostop-btn:focus-visible,
+.fade-hear-btn:focus-visible,
+.fade-sec-btn:focus-visible {
+  outline: 2px solid var(--sc-focus);
+  outline-offset: 2px;
+}
+
+.fade-card {
+  background: var(--sc-bg-surface);
+  border: 1px solid var(--sc-border-subtle);
+  border-radius: var(--sc-radius-lg);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fade-question {
+  margin: 0;
+  font-family: var(--sc-font-display);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--sc-text-primary);
+}
+
+.fade-divider {
+  height: 1px;
+  background: var(--sc-border-subtle);
+  width: 100%;
+}
+
+.fade-scaffold {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fade-spine-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fade-spine-item {
+  display: grid;
+  grid-template-columns: 20px 52px 1fr;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.fade-spine-num {
+  font-family: var(--sc-font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--sc-accent);
+  text-align: center;
+}
+
+.fade-spine-tag {
+  font-family: var(--sc-font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--sc-text-muted);
+}
+
+.fade-spine-text {
+  font-family: var(--sc-font-body);
+  font-size: 14.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--sc-text-primary);
+}
+
+.fade-anchors-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 18px 4px;
+}
+
+.fade-anchor-word {
+  font-family: var(--sc-font-display);
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--sc-text-primary);
+  letter-spacing: -0.01em;
+}
+
+.fade-anchor-dot {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--sc-text-muted);
+}
+
+.fade-blank-surface {
+  min-height: 84px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 12px 8px;
+}
+
+.fade-blank-cue {
+  margin: 0;
+  font-family: var(--sc-font-body);
+  font-size: 14.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--sc-text-muted);
+}
+
+.fade-helper {
+  margin: 0;
+  font-family: var(--sc-font-body);
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--sc-text-muted);
+}
+
+/* State 2: Unscripted Recording */
+.fade-rec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 30px;
+}
+
+.fade-listen-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--sc-font-display);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--sc-text-primary);
+}
+
+.fade-voice-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--sc-radius-pill);
+  background: var(--sc-ok);
+  display: inline-block;
+  transform: scale(1);
+  transition: transform 90ms ease-out;
+}
+
+.fade-rec-timer {
+  font-family: var(--sc-font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sc-text-muted);
+}
+
+/* State 3: Fast Transition & Badges */
+.fade-trans-card {
+  gap: 10px;
+  padding: 14px 16px;
+}
+
+.fade-badge {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: 4px 10px;
+  border-radius: var(--sc-radius-pill);
+  font-family: var(--sc-font-display);
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.fade-badge-ok {
+  background: var(--sc-ok-soft);
+  color: var(--sc-ok);
+}
+
+.fade-badge-warn {
+  background: var(--sc-warn-soft);
+  color: var(--sc-warn);
+}
+
+.fade-badge-neutral {
+  background: var(--sc-bg-sunken);
+  color: var(--sc-text-primary);
+}
+
+.fade-trans-title {
+  margin: 0;
+  font-family: var(--sc-font-display);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--sc-text-primary);
+}
+
+.fade-trans-body {
+  margin: 0;
+  font-family: var(--sc-font-body);
+  font-size: 14.5px;
+  line-height: 1.4;
+  color: var(--sc-text-secondary);
+}
+
+.fade-trans-next {
+  margin: 0;
+  font-family: var(--sc-font-body);
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--sc-text-secondary);
+}
+
+/* State 4: Fade Complete (Stability Delta Verdict) */
+.fade-verdict-card {
+  background: var(--sc-bg-surface);
+  border: 1px solid var(--sc-border-subtle);
+  border-radius: var(--sc-radius-lg);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fade-verdict-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fade-verdict-kicker {
+  font-family: var(--sc-font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--sc-text-muted);
+}
+
+.fade-delta-table {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fade-delta-row {
+  display: grid;
+  grid-template-columns: 1.15fr 1.15fr 0.55fr 0.7fr;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  border-radius: var(--sc-radius-sm);
+  font-family: var(--sc-font-mono);
+  font-size: 12.5px;
+  color: var(--sc-text-primary);
+}
+
+.fade-delta-hdr {
+  padding: 2px 8px 4px;
+  font-family: var(--sc-font-body);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sc-text-muted);
+  border-bottom: 1px solid var(--sc-border-subtle);
+  border-radius: 0;
+}
+
+.fade-delta-row > span:nth-child(3),
+.fade-delta-row > span:nth-child(4) {
+  text-align: right;
+}
+
+.fade-delta-row.is-cold {
+  background: var(--sc-bg-sunken);
+  font-weight: 700;
+}
+
+.fade-delta-round {
+  font-family: var(--sc-font-body);
+  font-weight: 600;
+  color: var(--sc-text-primary);
+}
+
+.fade-delta-sub {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--sc-text-muted);
+  margin-left: 3px;
+}
+
+.fade-takeaway {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--sc-radius-sm);
+  background: var(--sc-bg-sunken);
+  font-family: var(--sc-font-body);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--sc-text-primary);
+}
+
+.fade-hear-btn {
+  appearance: none;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: var(--sc-radius-md);
+  border: 1.5px solid var(--sc-text-secondary);
+  background: var(--sc-bg-surface);
+  color: var(--sc-text-primary);
+  font-family: var(--sc-font-display);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.fade-hear-btn[aria-pressed="true"] {
+  background: var(--sc-accent-soft);
+  border-color: var(--sc-accent);
+  color: var(--sc-accent);
+}
+
+/* Fade Dock Controls */
+.fade-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fade-dock-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 30px;
+}
+
+.fade-dock-status-row.is-recording {
+  min-height: 44px;
+}
+
+.fade-dock-status-row .dock-status.is-finishing {
+  color: var(--sc-warn);
+  font-weight: 700;
+}
+
+.fade-autostop-btn {
+  appearance: none;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  border-radius: var(--sc-radius-sm);
+  border: 1.5px solid var(--sc-text-secondary);
+  background: var(--sc-bg-surface);
+  color: var(--sc-text-secondary);
+  font-family: var(--sc-font-display);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.fade-autostop-btn[aria-pressed="true"] {
+  background: var(--sc-accent-soft);
+  border-color: var(--sc-accent);
+  color: var(--sc-accent);
+}
+
+.fade-sec-btn {
+  border: 1.5px solid var(--sc-text-secondary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fade-voice-dot {
+    transition: none;
+    transform: none !important;
   }
 }
